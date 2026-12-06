@@ -224,16 +224,6 @@ export function researchSmsRows(
     const savedRole = publication && record.context?.business_role?.trim() && route?.role_evidence?.trim()
       ? { role: record.context.business_role, source_url: publication.url, proof: route.role_evidence }
       : undefined
-    const businessRole = options.b2b ? savedRole : role || savedRole
-    const publicationProof = options.b2b ? publication?.context :
-      route?.proof?.trim() || (publication?.url === sourceUrl ? publication?.context : undefined)
-    const savedEvidence = verified && sourceUrl && publicationProof && businessRole
-      ? {
-          publication_source: sourceUrl,
-          publication_proof: publicationProof,
-          business_role: businessRole,
-        }
-      : undefined
 const businessRole = options.b2b ? savedRole : role || savedRole
     const publicationProof = options.b2b ? publication?.context :
       route?.proof?.trim() || (publication?.url === sourceUrl ? publication?.context : undefined)
