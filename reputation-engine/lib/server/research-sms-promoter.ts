@@ -308,7 +308,6 @@ const businessRole = options.b2b ? savedRole : role || savedRole
         source_url: sourceUrl,
         carrier_checked_at: route?.carrier_checked_at,
         release_evidence: releaseEvidence,
-        ...(disclosureReview ? { disclosure_review: disclosureReview } : {}),
         ...(options.automatedTemplateVersion ? {
           template_review: {
             version: options.automatedTemplateVersion,
