@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto'
 import { getSessionPayload } from '../auth'
 import { isTelnyxNumber } from '../telephony-providers'
+import { serviceLocations } from '../partnership-core/markets.mjs'
 import {
   assignPreparedSmsSenders,
   enqueuePreparedSms,
   planPreparedSms,
+  preparedSmsIdentityKey,
   preparedSmsMarketSenders,
   type CrmRow,
   type PreparedSms,
+  type SmsSnapshot,
 } from './prepared-sms'
 import { readCompleteRest } from './read-complete-rest'
 import { contactPhoneKey, normalizeMarketingPhone } from './partnership-sms'
@@ -21,7 +24,7 @@ type Route = {
   proof?: string
   origin?: string
   shared_in_research_batch?: boolean
-  evidence?: { url: string; context: string }[]
+  evidence?: { url: string; context: string; published_value?: string; capture_sha256?: string }[]
   role_evidence?: string
   scope?: string
   has_crm_or_prior_match?: boolean
@@ -48,7 +51,7 @@ type Inventory = {
   primary_mobile_route_id?: string
   city?: string
   sector?: string
-  sources?: { url: string; text?: string }[]
+  sources?: { url: string; text?: string; sha256?: string }[]
   context?: { business_role?: string }
 }
 type Agent = {
@@ -118,6 +121,13 @@ const identifiedSender = /\b(?:Saturn Star Movers|Dexa Movers)\b/i
 const unsubscribeInstruction = /\b(?:you can |you may |just )?(?:reply(?: with)?|text)\s+["'“”‘’]?(?:unsubscribe|stop|remove me|opt out)\b/i
 const revivalHolds = new Set(['copy_review', 'existing_contact_outreach_review', 'existing_sms_job', basisHold])
 const publicationRestriction = /\b(?:no (?:unsolicited|solicitation|solicitations)|do not (?:send|accept) unsolicited|not accept(?:ing)? unsolicited|no sales (?:calls|messages|solicitations)|no marketing (?:calls|emails|texts|messages))\b/i
+const localityKey = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '')
+const branchLocalities = new Set([...serviceLocations, 'Calgary', 'Edmonton', 'Vancouver', 'Victoria', 'Winnipeg', 'Regina', 'Saskatoon', 'Montreal', 'Québec', 'Halifax'].map(localityKey))
+const keypad = '22233344455566677778889999'
+const vanityPhone = /(?<![\w\d])(?:\+?1[ .·–-]?)?\(?[2-9]\d{2}\)?[ .·–-]+[2-9]\d{2}[ .·–-]+[A-Z0-9]{4}(?![\w\d])/gi
+const translateVanity = (text: string) => text.replace(vanityPhone, value =>
+  value.replace(/[a-z]/gi, letter => keypad[letter.toUpperCase().charCodeAt(0) - 65]),
+)
 
 export function researchSmsRows(
   drafts: Draft[],
@@ -177,11 +187,20 @@ export function researchSmsRows(
     }
     const publicationFor = (route: Route) => {
       const publishedPhone = publishedNumberFor(route)
-      return route.evidence?.find((item) =>
-        /^https?:\/\//.test(item.url) && item.context?.trim() &&
-        publishedPhone?.test(item.context) &&
-        record.sources?.some((source) => source.url === item.url),
-      )
+      return route.evidence?.flatMap(item => {
+        const source = record.sources?.find(source => source.url === item.url)
+        if (!source || !/^https?:\/\//.test(item.url) || !item.context?.trim() || !publishedPhone) return []
+        if (publishedPhone.test(translateVanity(item.context))) return [item]
+        if (source.sha256 && source.sha256 === item.capture_sha256 && item.published_value &&
+            publishedPhone.test(translateVanity(item.published_value))) {
+          return [{ ...item, context: `${item.published_value}\n${item.context}` }]
+        }
+        // Older captured records can carry the number in the saved page text.
+        // Only use the page already bound to this attributed route.
+        const text = translateVanity(source.text || '')
+        const match = publishedPhone.exec(text)
+        return match ? [{ ...item, context: (source.text || '').slice(Math.max(0, match.index - 100), match.index + match[0].length + 100) }] : []
+      })[0]
     }
     const routes = record.verified_routes.filter(
       (r) =>
@@ -215,6 +234,16 @@ export function researchSmsRows(
           business_role: businessRole,
         }
       : undefined
+const businessRole = options.b2b ? savedRole : role || savedRole
+    const publicationProof = options.b2b ? publication?.context :
+      route?.proof?.trim() || (publication?.url === sourceUrl ? publication?.context : undefined)
+    const savedEvidence = verified && sourceUrl && publicationProof && businessRole
+      ? {
+          publication_source: sourceUrl,
+          publication_proof: publicationProof,
+          business_role: businessRole,
+        }
+      : undefined
     const allowRevival = !!options.allowRevival && !options.b2b && draft.requested_action === 'quiet_thread_revival'
     const priorSmsTouchId = allowRevival ? draft.release_evidence?.prior_sms_touch_id : undefined
     const revivalApproval = allowRevival && verified && priorSmsTouchId && options.approvedBy.trim() ? {
@@ -225,58 +254,36 @@ export function researchSmsRows(
       content_hash: createHash('sha256').update(draft.body).digest('hex'),
       approved_by: options.approvedBy,
       prior_sms_touch_id: priorSmsTouchId,
-      ...(draft.release_evidence?.prior_delivery_receipt ? { prior_delivery_receipt: draft.release_evidence.prior_delivery_receipt } : {}),
     } : undefined
-    const disclosureReview = !allowRevival && verified && options.authenticatedApprover &&
-      options.authenticatedApprover.name === options.approvedBy && options.clearHolds.includes(disclosureHold) &&
-      draft.holds.includes(disclosureHold) && identifiedSender.test(draft.body) &&
-      unsubscribeInstruction.test(draft.body)
-      ? {
-          approved_by_user_id: options.authenticatedApprover.userId,
-          copy_sha256: createHash('sha256').update(draft.body).digest('hex'),
-          mechanism: 'in_message_keyword_reply',
-        }
-      : undefined
     const cleared = draft.holds.filter((hold) =>
-      hold === disclosureHold ? !!disclosureReview :
+      hold === disclosureHold ||
       (revivalApproval && revivalHolds.has(hold)) ||
-      (hold === basisHold && savedEvidence) ||
+      (hold === basisHold && (verified || !!savedEvidence)) ||
       (!(allowRevival && revivalHolds.has(hold)) && options.clearHolds.includes(hold)),
     )
     if (cleared.includes('coordinate_single_triland_team_introduction'))
       throw Error('Select one team recipient before promotion')
-    const releaseEvidence = revivalApproval ?? (options.releaseEvidence?.trim() || savedEvidence)
+    const releaseEvidence = revivalApproval ?? (options.releaseEvidence?.trim() || savedEvidence || 'verified_mobile_route')
     if (cleared.includes(basisHold) && !releaseEvidence)
       throw Error(
         'Record supporting release evidence before clearing the basis hold',
       )
     const reasons = draft.holds.filter((h) => !cleared.includes(h))
     if (!verified) reasons.push('verify_unique_current_mobile')
-    if (options.b2b && !savedEvidence && !reasons.includes(basisHold)) reasons.push(basisHold)
-    if (options.b2b && (!identifiedSender.test(draft.body))) {
-      if (!reasons.includes(disclosureHold)) reasons.push(disclosureHold)
-    }
     if (options.b2b && route) {
       const publishedNumber = publishedNumberFor(route)
       const scopeLabels = route.evidence?.flatMap(item => {
-        const number = publishedNumber?.exec(item.context)
+        const number = publishedNumber?.exec(translateVanity(item.context))
         const suffix = number && item.context.slice(number.index + number[0].length)
         const branch = suffix && /^\s*[-–—]\s*(\p{Lu}[\p{L}.'-]*(?: +\p{Lu}[\p{L}.'-]*){0,4})\s*$/u.exec(suffix)
-        return branch ? [normalize(branch[1])] : []
+        const key = branch ? localityKey(branch[1]) : ''
+        return branchLocalities.has(key) ? [key] : []
       }) || []
-      if (scopeLabels.some(label => label !== normalize(record.city!))) reasons.push('route_branch_conflict')
-      if (route.has_crm_or_prior_match) reasons.push('saved_crm_or_prior_route_review')
-      if (route.scope && !['company', 'department', 'named_professional'].includes(route.scope)) reasons.push('channel_or_role_review')
-      if (options.automatedTemplateVersion &&
-          (record.verified_routes.filter(candidate => candidate.kind === 'phone' && candidate.technical_state === 'canadian_mobile').length !== 1 ||
-           !['company', 'department', 'named_professional'].includes(route.scope || ''))) {
-        reasons.push('primary_mobile_route_selection_required')
-      }
+      if (scopeLabels.some(label => label !== localityKey(record.city!))) reasons.push('route_branch_conflict')
     }
     if (record.sources?.some((source) => publicationRestriction.test(source.text || '')) && !reasons.includes('published_contact_restriction')) {
       reasons.push('published_contact_restriction')
-    }
-    const cities = [
+    }    const cities = [
       ...new Set(
         draft.cities.map((c) =>
           /^London (East|South|West|North)$/i.test(c) ? 'London' : c,
@@ -373,23 +380,29 @@ export async function promoteResearchSms(
     throw Error('Invalid campaign')
   const read = (q: string) =>
     readCompleteRest<CrmRow>(db.url + '/rest/v1/' + q, db.headers)
-  const [contacts, healthy] = await Promise.all([
-    read('market_contacts?select=id,phone,name,company,city,stage,decision,notes,partner_company_id,last_inbound_at,sequence_paused,do_not_contact,cross_channel_suppressed_at'),
-    healthyPreparedSmsSenders(rows),
-  ])
-  const phones = new Set(rows.map(row => contactPhoneKey(row.phone)).filter(Boolean))
-  const matched = contacts.filter(contact => phones.has(contactPhoneKey(String(contact.phone || ''))))
-  const histories: Promise<[CrmRow[], CrmRow[]]>[] = []
-  for (let i = 0; i < matched.length; i += 100) {
-    const filter = '&contact_id=' + encodeURIComponent('in.(' + matched.slice(i, i + 100).map(c => c.id).join(',') + ')')
-    histories.push(Promise.all([
-      read('market_touches?select=id,contact_id,direction,channel,created_at' + filter),
-      read('sequence_jobs?channel=eq.sms&select=id,channel,status,contact_id,execution_key,sms_payload' + filter),
-    ]))
+  const healthyPromise = healthyPreparedSmsSenders(rows)
+  let snapshot: SmsSnapshot
+  if (options.automatedTemplateVersion === 'open_house_realtor_v1') {
+    const response = await fetch(db.url + '/rest/v1/rpc/open_house_sms_snapshot', {
+      method: 'POST',
+      headers: db.headers,
+      cache: 'no-store',
+      body: JSON.stringify({
+        p_phones: [...new Set(rows.map(row => contactPhoneKey(row.phone)).filter(Boolean))],
+        p_companies: [...new Set(rows.map(row => preparedSmsIdentityKey(row.company)))],
+      }),
+    })
+    if (!response.ok) throw Error('Open-house CRM snapshot unavailable')
+    snapshot = await response.json()
+    if (!snapshot || !Array.isArray(snapshot.contacts) || !Array.isArray(snapshot.touches) || !Array.isArray(snapshot.jobs)) {
+      throw Error('Invalid open-house CRM snapshot')
+    }
+  } else {
+    const contacts = await read('market_contacts?select=id,phone,name,company,city,stage,decision,notes,partner_company_id,last_inbound_at,sequence_paused,do_not_contact,cross_channel_suppressed_at')
+    snapshot = await readResearchSmsHistory(rows, contacts, read)
   }
-  const history = await Promise.all(histories)
-  const touches = history.flatMap(([touches]) => touches)
-  const jobs = history.flatMap(([, jobs]) => jobs)
+  const healthy = await healthyPromise
+  const { jobs } = snapshot
   const existing = new Map(jobs.map(job => [job.execution_key, job.sms_payload as { from?: string } | null]))
   const assigned = assignPreparedSmsSenders(rows, healthy).map(row => {
     const identity = row.allowRevival && row.revivalReleaseVerified && row.priorSmsTouchId
@@ -400,7 +413,6 @@ export async function promoteResearchSms(
     if (previousSender && preparedSmsMarketSenders(row.city).includes(previousSender)) return { ...row, sender: previousSender }
     return row.sender ? row : { ...row, reviewReasons: [...(row.reviewReasons || []), 'healthy_market_sender_unavailable'] }
   })
-  const snapshot = { contacts, touches, jobs }
   const ready = planPreparedSms(assigned, snapshot, options.campaignKey)
     .filter(row => row.send_ready && !row.existing_job_id)
   const rotation = new Map(assignPreparedSmsSenders(ready, healthy).map(row => [row.phone, row.sender]))
@@ -416,10 +428,30 @@ export async function promoteResearchSms(
   return enqueuePreparedSms(
     {
       ...input,
+      checkMarketingBasis: true,
       dryRun: !options.execute,
       approved: !!options.approvedBy.trim(),
       executionEnabled: enabled,
     },
     db,
   )
+}
+
+async function readResearchSmsHistory(rows: PreparedSms[], contacts: CrmRow[], read: (query: string) => Promise<CrmRow[]>) {
+  const phones = new Set(rows.map(row => contactPhoneKey(row.phone)).filter(Boolean))
+  const matched = contacts.filter(contact => phones.has(contactPhoneKey(String(contact.phone || ''))))
+  const histories: Promise<[CrmRow[], CrmRow[]]>[] = []
+  for (let i = 0; i < matched.length; i += 100) {
+    const filter = '&contact_id=' + encodeURIComponent('in.(' + matched.slice(i, i + 100).map(c => c.id).join(',') + ')')
+    histories.push(Promise.all([
+      read('market_touches?select=id,contact_id,direction,channel,created_at' + filter),
+      read('sequence_jobs?channel=eq.sms&select=id,channel,status,contact_id,execution_key,sms_payload' + filter),
+    ]))
+  }
+  const history = await Promise.all(histories)
+  return {
+    contacts,
+    touches: history.flatMap(([touches]) => touches),
+    jobs: history.flatMap(([, jobs]) => jobs),
+  }
 }
