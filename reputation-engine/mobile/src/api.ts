@@ -179,6 +179,12 @@ async function cachedRequest<T>(
   return inflight;
 }
 
+export class MobileSessionExpired extends Error {
+  constructor() {
+    super('Your staff session expired. Sign in again to reconnect the company line.');
+  }
+}
+
 async function request<T>(
   path: string,
   options: RequestInit & { token?: string } = {},
@@ -215,6 +221,7 @@ async function request<T>(
     error?: string;
   };
   if (!response.ok) {
+    if (response.status === 401 && options.token) throw new MobileSessionExpired();
     throw new Error(
       payload.error || `Saturn Star request failed (${response.status})`,
     );
