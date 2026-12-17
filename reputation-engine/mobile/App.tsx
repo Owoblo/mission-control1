@@ -44,6 +44,7 @@ import {
   loadTransferContext,
   loadVoiceToken,
   logMobileCall,
+  MobileSessionExpired,
   MobileContact,
   MobileCallLog,
   PhoneLine,
@@ -58,6 +59,7 @@ import {
   signIn,
   StaffUser,
 } from './src/api';
+import { createVoiceCredentialCache } from './src/voice-credentials';
 import { MessagesScreen } from './src/messages-screen';
 import { customerPhoneForCall, phoneFromVoiceAddress } from './src/phone-address';
 import { callReducer, initialCallState } from './src/call-state';
@@ -145,31 +147,54 @@ function App() {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<StaffUser | null>(null);
 
+  const [bootError, setBootError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [loginNotice, setLoginNotice] = useState('');
+
   useEffect(() => {
+    let mounted = true;
     (async () => {
-      const stored = await readSession();
-      if (!stored) {
-        setBooting(false);
-        return;
-      }
       try {
+        const stored = await readSession();
+        if (!stored) return;
         const session = await loadMe(stored);
-        setToken(stored);
-        setUser(session.user);
-      } catch {
-        await clearSession();
+        if (mounted) {
+          setToken(stored);
+          setUser(session.user);
+        }
+      } catch (error) {
+        if (!mounted) return;
+        if (error instanceof MobileSessionExpired) {
+          await clearSession();
+          setLoginNotice(error.message);
+        } else {
+          setBootError(friendlyError(error));
+        }
       } finally {
-        setBooting(false);
+        if (mounted) setBooting(false);
       }
     })();
-  }, []);
+    return () => { mounted = false; };
+  }, [attempt]);
 
   if (booting) return <LaunchScreen />;
+  if (bootError) return (
+    <View style={styles.launch}>
+      <Text style={styles.launchSubtitle}>{bootError}</Text>
+      <Pressable accessibilityRole="button" onPress={() => {
+        setBooting(true);
+        setBootError('');
+        setAttempt(value => value + 1);
+      }}><Text style={styles.launchTitle}>Try again</Text></Pressable>
+    </View>
+  );
   if (!token || !user) {
     return (
       <LoginScreen
+        notice={loginNotice}
         onAuthenticated={async result => {
           await saveSession(result.token);
+          setLoginNotice('');
           setToken(result.token);
           setUser(result.user);
         }}
@@ -181,7 +206,8 @@ function App() {
     <PhoneScreen
       token={token}
       user={user}
-      onSignOut={async () => {
+      onSignOut={async (notice?: string) => {
+        setLoginNotice(notice || '');
         await clearSession();
         clearMobileCaches(token);
         setToken(null);
@@ -204,14 +230,16 @@ function LaunchScreen() {
 }
 
 function LoginScreen({
+  notice,
   onAuthenticated,
 }: {
+  notice: string;
   onAuthenticated: (result: { token: string; user: StaffUser }) => void;
 }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(notice);
 
   async function submit() {
     if (!password) return;
@@ -297,10 +325,12 @@ function PhoneScreen({
 }: {
   token: string;
   user: StaffUser;
-  onSignOut: () => void;
+  onSignOut: (notice?: string) => void;
 }) {
   const [state, dispatch] = useReducer(callReducer, initialCallState);
-  const [voiceToken, setVoiceToken] = useState('');
+  const signOutRef = useRef(onSignOut);
+  signOutRef.current = onSignOut;
+  const credentials = useMemo(() => createVoiceCredentialCache(() => loadVoiceToken(token)), [token]);
   const [voiceIdentity, setVoiceIdentity] = useState('');
   const [registered, setRegistered] = useState(false);
   const [number, setNumber] = useState('');
@@ -479,10 +509,9 @@ function PhoneScreen({
         }
       }
       const [result, lineResult] = await Promise.all([
-        loadVoiceToken(token),
+        credentials.get(true),
         loadPhoneLines(token),
       ]);
-      setVoiceToken(result.token);
       setVoiceIdentity(result.identity);
       setLines(lineResult.lines);
       setSelectedLine(current =>
@@ -525,6 +554,10 @@ function PhoneScreen({
     try {
       await registration;
     } catch (error) {
+      if (error instanceof MobileSessionExpired) {
+        signOutRef.current(error.message);
+        return;
+      }
       postMobileEvent(token, {
         event: 'token_refresh_failed',
         timestamp: new Date().toISOString(),
@@ -542,7 +575,7 @@ function PhoneScreen({
         registrationPromiseRef.current = null;
       }
     }
-  }, [token]);
+  }, [token, credentials]);
 
   const attachCall = useCallback(
     (call: Call, fallbackPhone = '') => {
@@ -653,7 +686,7 @@ function PhoneScreen({
         loadTransferContext(token, callSidForContext || undefined)
           .then(async result => {
             if (result.context) return result;
-            await new Promise(resolve => setTimeout(resolve, 400));
+            await new Promise<void>(resolve => setTimeout(resolve, 400));
             const currentSid = call.getSid();
             return currentSid ? loadTransferContext(token, currentSid) : { context: null };
           })
@@ -672,7 +705,7 @@ function PhoneScreen({
       // requiring a force-quit. Cap retries to avoid masking a real setup
       // problem that needs attention.
       if (
-        code === 31005 &&
+        (code === 31005 || code === 20104) &&
         !registrationRetryRef.current &&
         registrationRetryCountRef.current < 3
       ) {
@@ -784,7 +817,7 @@ function PhoneScreen({
 
   async function placeCall() {
     const target = normalizeDialTarget(number);
-    if (!target || !voiceToken) return;
+    if (!target || !registered) return;
     setBusy(true);
     callDirectionRef.current = 'outbound';
     setCallWorkspace(null);
@@ -799,7 +832,8 @@ function PhoneScreen({
         if (!lines.some(line => line.number === resolved.line.number)) throw new Error('Choose an available company line.');
         setSelectedLine(resolved.line.number);
       } else if (!selectedLine) throw new Error('Choose a company line before calling.');
-      const call = await voice.connect(voiceToken, {
+      const credential = await credentials.get();
+      const call = await voice.connect(credential.token, {
         params: {
           To: target,
           ...(lineMode === 'automatic' ? { CallerIdMode: 'customer_history' } : {}),
@@ -814,13 +848,14 @@ function PhoneScreen({
     } catch (error) {
       dispatch({ type: 'ERROR', message: friendlyError(error) });
       dispatch({ type: 'END' });
+      if (error instanceof MobileSessionExpired) onSignOut(error.message);
     } finally {
       setBusy(false);
     }
   }
 
   async function placeInternalCall(entry: DirectoryEntry) {
-    if (!voiceToken || entry.status === 'busy') return;
+    if (!registered || entry.status === 'busy') return;
     setBusy(true);
     callDirectionRef.current = 'outbound';
     setCallWorkspace(null);
@@ -830,7 +865,8 @@ function PhoneScreen({
     setNote('');
     dispatch({ type: 'DIAL', phone: entry.target, displayName: entry.label });
     try {
-      const call = await voice.connect(voiceToken, {
+      const credential = await credentials.get();
+      const call = await voice.connect(credential.token, {
         params: {
           To: entry.target,
           InternalCallerName: user.name,
@@ -843,6 +879,7 @@ function PhoneScreen({
       internalCallRef.current = false;
       dispatch({ type: 'ERROR', message: friendlyError(error) });
       dispatch({ type: 'END' });
+      if (error instanceof MobileSessionExpired) onSignOut(error.message);
     } finally {
       setBusy(false);
     }
@@ -1148,7 +1185,7 @@ function PhoneScreen({
             Good day, {user.name.split(' ')[0]}
           </Text>
         </View>
-        <Pressable onPress={onSignOut} hitSlop={12}>
+        <Pressable onPress={() => onSignOut()} hitSlop={12}>
           <Text style={styles.signOut}>Sign out</Text>
         </Pressable>
       </View>
