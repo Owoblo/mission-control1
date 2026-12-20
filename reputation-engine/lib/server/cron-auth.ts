@@ -1,6 +1,7 @@
 import { readEnv } from './runtime'
 
 export const CRON_API_PATHS = new Set([
+  '/api/sales/helcim/reconcile',
   '/api/ops/email-health/process',
   '/api/ops/performance-health',
   '/api/ops/internal-alerts/process',
