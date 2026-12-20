@@ -5,7 +5,7 @@ import { ensureStripeCustomerForLead } from '@/lib/server/stripe-payments'
 import { getSalesLead, getSalesQuote } from '@/lib/server/sales-repository'
 import { getAppBaseUrl } from '@/lib/server/runtime'
 import { isInvoiceStylePaymentTerms } from '@/lib/sales'
-import { appendStripeAccountMetadata, assertQuoteStripeAccount, requireStripeAccountForLead, reusableStripeCustomerId, stripeErrorStatus } from '@/lib/server/stripe-accounts'
+import { appendStripeAccountMetadata, assertQuoteStripeAccount, requirePaymentAccount, reusableStripeCustomerId, stripeErrorStatus } from '@/lib/server/stripe-accounts'
 import { preserveAcceptedScopeSnapshot } from '@/lib/server/accepted-scope-snapshot'
 import { isQuoteExpired } from '@/lib/quote-expiry'
 
@@ -116,7 +116,7 @@ export async function POST(request: Request) {
         return NextResponse.json({error:'Helcim checkout unavailable. No charge was made by this request.'},{status:409})
       }
     }
-    const stripeAccount = requireStripeAccountForLead(lead)
+    const stripeAccount = requirePaymentAccount(quote.stripeAccountKey || 'dexa')
     assertQuoteStripeAccount(quote, stripeAccount.key)
     const stripeKey = stripeAccount.secretKey
 

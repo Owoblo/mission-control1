@@ -53,7 +53,11 @@ export function readStripeAccountConfig(key: StripeAccountKey): StripeAccountCon
 export function requireStripeAccountForLead(
   lead: Pick<CRMLead, 'branch' | 'originAddress' | 'originCity' | 'destAddress' | 'destCity'>
 ) {
-  const account = readStripeAccountConfig(resolveStripeAccountKeyForLead(lead))
+  return requirePaymentAccount(resolveStripeAccountKeyForLead(lead))
+}
+
+export function requirePaymentAccount(key: StripeAccountKey) {
+  const account = readStripeAccountConfig(key)
   if (!account.secretKey) {
     throw new StripeAccountConfigurationError(
       account.key === 'dexa'

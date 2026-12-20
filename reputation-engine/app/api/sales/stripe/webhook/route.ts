@@ -72,7 +72,7 @@ export async function POST(request: Request) {
         if (!targetLeadId) throw new Error('Webhook lead context missing')
         const lead = await getSalesLead(targetLeadId)
         if (!lead) throw new Error('Webhook lead not found')
-        if (resolveStripeAccountKeyForLead(lead) !== stripeAccount.key) {
+        if (quote.leadId !== targetLeadId || (stripeAccount.key !== 'dexa' && resolveStripeAccountKeyForLead(lead) !== stripeAccount.key)) {
           throw new Error('Webhook branch/account mismatch')
         }
 
