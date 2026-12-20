@@ -75,6 +75,10 @@
     {
       "path": "/api/ops/email-health/process",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/sales/helcim/reconcile",
+      "schedule": "*/2 * * * *"
     }
   ],
   "regions": [
