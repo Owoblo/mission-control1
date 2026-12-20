@@ -1,3 +1,5 @@
+import { readEnv } from '@/lib/server/runtime'
+import { helcimQuoteUrl } from '@/lib/server/helcim-pilot'
 import { createReservedCheckout } from '@/lib/server/checkout-operation'
 import { NextResponse } from 'next/server'
 import { ensureStripeCustomerForLead } from '@/lib/server/stripe-payments'
@@ -105,6 +107,13 @@ export async function POST(request: Request) {
         paidAt: quote.depositPaidAt || lead.depositDate,
         amount: Number(quote.depositPaidAmount || lead.depositAmount || 0),
       }, { status: 409 })
+    }
+    if (quote.id === readEnv('HELCIM_TEST_QUOTE_ID')) {
+      try {
+        return NextResponse.json({url:await helcimQuoteUrl(quote,lead)}, {headers:{'Cache-Control':'no-store'}})
+      } catch {
+        return NextResponse.json({error:'Helcim checkout unavailable. No charge was made by this request.'},{status:409})
+      }
     }
     const stripeAccount = requireStripeAccountForLead(lead)
     assertQuoteStripeAccount(quote, stripeAccount.key)
