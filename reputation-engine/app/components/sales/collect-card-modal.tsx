@@ -254,8 +254,47 @@ function AccountScopedCardForm(props: Omit<Props, 'open'>) {
   )
 }
 
+function PhoneDeposit({lead,quote,onClose}:Pick<Props,'lead'|'quote'|'onClose'>) {
+  const [invoice,setInvoice]=useState('')
+  const [busy,setBusy]=useState(false)
+  const [notice,setNotice]=useState('')
+  async function check(prepare:boolean) {
+    if (!quote || busy) return
+    setBusy(true)
+    try {
+      const res=await fetch('/api/public/quotes/'+encodeURIComponent(quote.id)+'/deposit-status',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({staff:true,leadId:lead.id,prepare})
+      })
+      const data=await res.json()
+      if(!res.ok) throw Error()
+      if(data.confirmed) {window.location.reload();return}
+      if(prepare && data.invoice && data.cents===Math.round(quote.deposit*100)) {
+        setInvoice(data.invoice)
+        setNotice('')
+      } else setNotice('Still waiting for confirmation. Do not charge again.')
+    } catch {setNotice('Check the booking and any existing Helcim payment before proceeding. An accepted quote is required.')}
+    finally {setBusy(false)}
+  }
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+    <section role="dialog" aria-label="Helcim phone payment" className="max-w-md space-y-4 rounded-xl bg-white p-6 text-[#071421]">
+      <h2 className="font-bold">Helcim phone deposit · {quote?.number}</h2>
+      <p>{lead.name} · CAD {formatMoney(quote?.deposit||0)}</p>
+      {invoice ? <>
+        <p>In Helcim, open Virtual Terminal → Attach → Invoice. Select this exact invoice and confirm the amount. Enter card details only in Helcim.</p>
+        <strong className="block select-all">{invoice}</strong>
+        <a href="https://dashboard.helcim.com/" target="_blank" rel="noopener noreferrer" className="block underline">Open Helcim ↗</a>
+      </> : <p>Confirm the customer accepted the quote and authorized this deposit. Pause call recording. Preparing the invoice reserves the payment for phone collection and blocks online checkout.</p>}
+      <p role="status">{notice}</p>
+      <button disabled={busy} className="rounded-lg bg-[#071421] p-3 text-white" onClick={()=>check(!invoice)}>{busy?'Checking…':invoice?'Verify payment':'Prepare phone invoice'}</button>
+      <button className="ml-4" onClick={onClose}>Close</button>
+    </section>
+  </div>
+}
+
 export function CollectCardModal({ open, lead, quote, onClose, onSuccess }: Props) {
   if (!open) return null
+  if ((quote as (CRMQuote & {depositGateway?:string})|null)?.depositGateway==='helcim')
+    return <PhoneDeposit lead={lead} quote={quote} onClose={onClose}/>
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4"

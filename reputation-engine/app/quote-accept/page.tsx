@@ -1003,6 +1003,7 @@ function QuoteAcceptPageInner() {
   const printMode = searchParams.get('print') === '1'
   const justPaid = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('paid') === '1'
   const depositConfirmed = (justPaid && !quote?.helcimCheckout) || quote?.depositPaid === true
+  const [showSuccess,setShowSuccess]=useState(false)
   const [verifying, setVerifying] = useState(false)
   const checkoutBusy=useRef(false)
   useEffect(()=>{
@@ -1011,10 +1012,14 @@ function QuoteAcceptPageInner() {
     let timer:number
     async function check() {
       try {
-        const res=await fetch('/api/public/quotes/'+encodeURIComponent(id!)+'?'+new URLSearchParams({token:token!}),{cache:'no-store'})
+        const res=await fetch('/api/public/quotes/'+encodeURIComponent(id!)+'/deposit-status',{
+          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token}),cache:'no-store'
+        })
         const data=await res.json()
-        if (!stopped && res.ok && data.quote?.depositPaid===true) {
-          setQuote(data.quote)
+        if (!stopped && res.ok && data.confirmed===true) {
+          setQuote(prev=>prev?{...prev,depositPaid:true}:prev)
+          setShowSuccess(true)
+          try {sessionStorage.removeItem('confirm:'+id)} catch {}
           setAccepted(true)
           setVerifying(false)
           return
@@ -1044,6 +1049,12 @@ function QuoteAcceptPageInner() {
         }
         if (!r.ok) throw new Error(payload?.error || 'Failed to load quote')
         setQuote(payload.quote)
+        try {
+          if (payload.quote.helcimCheckout && sessionStorage.getItem('confirm:'+id)) {
+            if (payload.quote.depositPaid) {setShowSuccess(true);sessionStorage.removeItem('confirm:'+id)}
+            else setVerifying(true)
+          }
+        } catch {}
         setClientName(payload.client?.name || payload.lead?.name || '')
         setClientEmail(payload.client?.email || '')
         setClientPhone(payload.client?.phone || '')
@@ -1131,7 +1142,10 @@ function QuoteAcceptPageInner() {
       })
       const payload = await r.json() as { url?: string; error?: string; helcimCheckoutToken?:string }
       if (r.ok && payload.helcimCheckoutToken) {
-        if (await openHelcim(payload.helcimCheckoutToken)) setVerifying(true)
+        if (await openHelcim(payload.helcimCheckoutToken)) {
+          setVerifying(true)
+          try {sessionStorage.setItem('confirm:'+id,'1')} catch {}
+        }
         return
       }
       if (!r.ok || !payload.url) throw new Error(payload.error || 'Could not create payment session')
@@ -1187,6 +1201,15 @@ function QuoteAcceptPageInner() {
     )
   }
 
+  if (showSuccess && quote && depositConfirmed) return (
+    <main role="status" className="flex min-h-screen items-center justify-center bg-[#F7F4ED] p-6">
+      <div className="max-w-md rounded-xl bg-white p-8 text-center text-[#071421]">
+        <h1 className="text-2xl font-semibold text-emerald-800">✓ Deposit received</h1>
+        <p className="my-4">Thank you! Your CAD ${Number(quote.deposit).toFixed(2)} deposit for quote {quote.number} is confirmed.</p>
+        <button className="rounded-lg bg-[#071421] px-5 py-3 text-white" onClick={()=>setShowSuccess(false)}>View my quote</button>
+      </div>
+    </main>
+  )
   if (verifying) return (
     <main role="status" className="flex min-h-screen items-center justify-center bg-[#F7F4ED] p-6">
       <div className="max-w-md rounded-xl bg-white p-8 text-center text-[#071421]">

@@ -26,7 +26,7 @@ function buildBookingConfirmationEmail(name: string, brand: ReceiptBrand, moveDa
 
 
 
-type Reservation = { cardAvailable?:boolean; consentAt?:string; consentVersion?:string; maxBalance?:number; invoice:string; cents:number; lead:string; state:'pending'|'recorded'|'review'|'done' }
+type Reservation = { phone?:boolean; cardAvailable?:boolean; consentAt?:string; consentVersion?:string; maxBalance?:number; invoice:string; cents:number; lead:string; state:'pending'|'recorded'|'review'|'done' }
 type Quote = CRMQuote & { helcimReservation?:Reservation; depositGateway?:string }
 
 export function usesHelcim(q:Quote) {
@@ -68,7 +68,22 @@ async function invoiceFor(r:ReturnType<typeof identity>, create=false) {
   return i
 }
 
-export async function helcimCheckoutToken(quote:Quote,lead:CRMLead,version?:string,limit?:number) {
+function depositAlert(lead:CRMLead,quote:Quote,amount:number) {
+  const clean=(s:string)=>s.replace(/[\r\n]/g,' ').trim()
+  const html=(s:string)=>clean(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+  const name=clean(lead.name||'Customer').split(/\s+/)[0]||'Customer'
+  const url=getAppBaseUrl('https://go.quote2move.com')+'/sales/leads/'+encodeURIComponent(lead.id)
+  const paid='$'+amount.toFixed(2)
+  const rows=[['Quote',quote.number],['Deposit paid',paid],['Balance due','$'+((Math.round(quote.total*100)-Math.round(amount*100))/100).toFixed(2)],['Phone',lead.phone||'']]
+  return sendRepAlertEmail('💳 '+name+' paid deposit — '+clean(quote.number),
+    '<div style="font-family:sans-serif;color:#071421;max-width:520px"><p><strong>'+html(name)+'</strong> just paid their deposit of <strong>'+paid+'</strong> via Helcim.</p>'+
+    '<table style="font-size:14px;border-collapse:collapse;width:100%">'+rows.filter(row=>row[1]).map(([label,value])=>
+      '<tr><td style="padding:4px 0;color:#666">'+label+'</td><td style="padding:4px 0;'+(label==='Deposit paid'?'font-weight:600;color:#0f6a53':'')+'">'+html(value)+'</td></tr>').join('')+
+    '</table><p style="margin-top:16px"><a href="'+html(url)+'" style="background:#071421;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-size:13px;font-weight:600">Open in CRM →</a></p></div>')
+}
+
+async function prepareInvoice(quote:Quote,lead:CRMLead,version?:string,limit?:number,phone=false) {
+  if(quote.helcimReservation?.phone && !phone) throw new Error('Phone payment pending')
   const r=identity(quote,lead)
   if (quote.depositPaidAt || lead.depositDate || quote.paymentRecords?.length ||
       ['booked','completed','lost','customer_success'].includes(lead.stage)) throw new Error('Checkout unavailable')
@@ -77,15 +92,25 @@ export async function helcimCheckoutToken(quote:Quote,lead:CRMLead,version?:stri
   if (create || quote.helcimReservation?.state==='pending') {
     const consent=version==='helcim-balance-v1' && limit && limit>0 && limit===Math.round((quote.total-quote.deposit)*100)
       ? {consentAt:new Date().toISOString(),consentVersion:version,maxBalance:limit} : {}
-    const reserved:Quote={...quote,helcimReservation:{...r,...consent,state:'pending'}}
+    const reserved:Quote={...quote,helcimReservation:{...r,...consent,phone,state:'pending'}}
     const saved:Quote=await saveSalesQuote(reserved)
     if (saved.helcimReservation?.invoice!==r.invoice) throw new Error('Reservation unavailable')
   }
   const invoice=await invoiceFor(r,create)
   if (invoice.status!=='DUE') throw new Error('Checkout unavailable')
+  return r
+}
+
+export async function phoneInvoice(quote:Quote,lead:CRMLead) {
+  if (quote.helcimReservation && !quote.helcimReservation.phone) throw new Error('Already started')
+  return prepareInvoice(quote,lead,undefined,undefined,true)
+}
+
+export async function helcimCheckoutToken(quote:Quote,lead:CRMLead,version?:string,limit?:number) {
+  const r=await prepareInvoice(quote,lead,version,limit)
   const session=await api('helcim-pay/initialize',{
     paymentType:'purchase', paymentMethod:'cc', currency:'CAD', amount:r.cents/100,
-    invoiceNumber:invoice.invoiceNumber, allowPartial:0, hasConvenienceFee:0,
+    invoiceNumber:r.invoice, allowPartial:0, hasConvenienceFee:0,
   })
   if (typeof session.checkoutToken!=='string' || !session.checkoutToken.trim()) throw new Error('Missing checkout token')
   return session.checkoutToken
@@ -130,7 +155,7 @@ export async function reconcileHelcimQuote(id:string) {
       originCity:quote.originCity,destCity:quote.destCity,depositAmount:amount,balanceAmount:Math.round((quote.total-amount)*100)/100,totalAmount:quote.total,
       paymentMethod:'Helcim',receiptNumber:record.receiptNumber,receiptUrl,paidAt:record.paidAt,reference,brand}),
 
-    sendRepAlertEmail('Helcim deposit received — '+quote.number,'<p>CAD $'+amount.toFixed(2)+' deposit received. Check the booking in the CRM.</p>'),
+    depositAlert(lead,quote,amount),
     scheduleMoveReminder(lead.id),
     lead.phone ? sendSalesMessage({channel:'sms',to:lead.phone,leadId:lead.id,quoteId:quote.id,actor:'automation',actorName:brand.name,
       idempotencyKey:reference+':sms',body:buildDepositConfirmationSms({customerName:lead.name,brandName:brand.name,amount,receiptUrl})}) : Promise.resolve()

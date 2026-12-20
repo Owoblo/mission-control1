@@ -108,7 +108,8 @@ export async function GET(request: Request, props: { params: Promise<{ id: strin
       quote.leadId ? getSalesLead(quote.leadId) : Promise.resolve(null),
     ])
 
-    if (!isPreview && !quoteExpired) {
+    const tracking = !isPreview && !quoteExpired && !(quote as {helcimReservation?:unknown}).helcimReservation
+    if (tracking) {
       await saveFollowUpLog({
         id: uid('fu'),
         quoteId: quote.id,
@@ -134,7 +135,7 @@ export async function GET(request: Request, props: { params: Promise<{ id: strin
       await sendQuoteNotification(isRepeatView ? 'viewed_again' : 'viewed', quote, lead)
     }
 
-    void logEvent('quote_viewed', {
+    if (tracking) void logEvent('quote_viewed', {
       leadId: quote.leadId,
       actorName: 'Customer',
       lead: lead || undefined,
