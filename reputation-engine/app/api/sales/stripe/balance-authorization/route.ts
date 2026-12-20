@@ -1,3 +1,5 @@
+import { usesHelcim } from '@/lib/server/helcim-pilot'
+import { helcimBalance } from '@/lib/server/helcim-balance'
 import { withFinancialCommand, persistFinancialProjection } from '@/lib/server/financial-command'
 import { NextResponse } from 'next/server'
 import { BALANCE_AUTHORIZATION_CONSENT_VERSION, getOutstandingBalance } from '@/lib/balance-authorization'
@@ -20,6 +22,10 @@ async function handlePayment(request: Request) {
     const [lead, quote] = await Promise.all([getSalesLead(body.leadId), getSalesQuote(body.quoteId)])
     if (!lead || !quote || quote.leadId !== lead.id) return NextResponse.json({ error: 'Lead or quote not found.' }, { status: 404 })
     if (!canHandleLeadPayments(session, lead)) return NextResponse.json({ error: 'You do not have permission to manage this authorization.' }, { status: 403 })
+    if (usesHelcim(quote)) {
+      if (body.action==='increment') return NextResponse.json({error:'Additional holds are not supported for Helcim.'},{status:409})
+      return await helcimBalance(quote,lead,body.action,body.amount,session?.name||'Staff')
+    }
     const account = requireStripeAccountForLead(lead); assertQuoteStripeAccount(quote, account.key)
     const paymentMethodId = quote.depositStripePaymentMethodId?.trim(); const customerId = quote.depositStripeCustomerId?.trim()
     const now = new Date().toISOString()

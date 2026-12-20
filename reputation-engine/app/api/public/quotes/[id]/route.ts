@@ -181,6 +181,7 @@ export async function GET(request: Request, props: { params: Promise<{ id: strin
         subtotal: quote.subtotal,
         hst: quote.hst,
         total: quote.total,
+        helcimCheckout: (quote as {depositGateway?:string}).depositGateway==='helcim',
         deposit: quote.deposit,
         depositPaid: Boolean(
           quote.depositPaidAt || quote.depositStripePaymentIntentId || Number(quote.depositPaidAmount || 0) > 0 ||

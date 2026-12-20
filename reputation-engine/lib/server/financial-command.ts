@@ -1,3 +1,4 @@
+import { usesHelcim } from './helcim-pilot'
 import { refreshCheckoutReservations } from './checkout-operation'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
@@ -34,6 +35,7 @@ async function updateCommand(values: Record<string, unknown>) {
 export async function financialProviderPost<T>(path: string, key: string, params: URLSearchParams, send: (idempotencyKey: string) => Promise<T>): Promise<T> {
   const active = context.getStore()
   if (!active) throw new Error('A durable payment command is required for financial mutations.')
+  if (path.startsWith('helcim/') !== (active.account==='helcim')) throw new Error('Payment provider mismatch')
   const mode = /^(sk|rk)_test_/.test(key) ? 'test' : 'live'
   if (mode !== active.mode) throw new Error('Payment mode changed')
   const amount = Number(params.get('amount') || params.get('amount_to_capture') || 0)
@@ -97,13 +99,18 @@ export async function withFinancialCommand(request: Request, kind: string, handl
     const [lead, quote] = await Promise.all([getSalesLead(String(body.leadId)), getSalesQuote(String(body.quoteId))])
     if (!lead || !quote || quote.leadId !== lead.id) return NextResponse.json({ error: 'Lead or quote not found' }, { status: 404 })
     if (!canHandleLeadPayments(session, lead)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    const account = requireStripeAccountForLead(lead)
-    assertQuoteStripeAccount(quote, account.key)
-    const mode = /^(sk|rk)_test_/.test(account.secretKey) ? 'test' : 'live'
-    await refreshCheckoutReservations(quote.id, account.key, account.secretKey)
-    const command = await financialStorage<Command>('rpc/reserve_financial_command', { method: 'POST', body: JSON.stringify({ p_key: operationKey, p_hash: hash(JSON.stringify({ kind, body, account: account.key, mode })), p_quote: quote.id, p_lead: lead.id, p_kind: `${kind}:${body.action || ''}`, p_account: account.key, p_mode: mode, p_actor: session.userId || null, p_lease: randomUUID() }) })
+    const helcim=usesHelcim(quote)
+    if (helcim && !['charge-balance','balance-authorization'].includes(kind)) return NextResponse.json({error:'Use the Helcim quote checkout.'},{status:409})
+    const account=helcim ? null : requireStripeAccountForLead(lead)
+    const provider=account?.key || 'helcim'
+    const mode=account && /^(sk|rk)_test_/.test(account.secretKey) ? 'test' : 'live'
+    if (account) {
+      assertQuoteStripeAccount(quote,account.key)
+      await refreshCheckoutReservations(quote.id,account.key,account.secretKey)
+    }
+    const command = await financialStorage<Command>('rpc/reserve_financial_command', { method: 'POST', body: JSON.stringify({ p_key: operationKey, p_hash: hash(JSON.stringify({ kind, body, account: provider, mode })), p_quote: quote.id, p_lead: lead.id, p_kind: `${kind}:${body.action || ''}`, p_account: provider, p_mode: mode, p_actor: session.userId || null, p_lease: randomUUID() }) })
     if (command.state === 'complete') return NextResponse.json(command.result)
-    active = { command, attempted: false, account: account.key, mode, quote, lead }
+    active = { command, attempted: false, account: provider, mode, quote, lead }
     return await context.run(active, async () => {
       const response = await handler(request)
       if (active!.command.state === 'complete') {

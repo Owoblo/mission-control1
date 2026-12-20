@@ -26,7 +26,7 @@ function buildBookingConfirmationEmail(name: string, brand: ReceiptBrand, moveDa
 
 
 
-type Reservation = { invoice:string; cents:number; lead:string; state:'pending'|'recorded'|'review'|'done' }
+type Reservation = { consentAt?:string; consentVersion?:string; maxBalance?:number; invoice:string; cents:number; lead:string; state:'pending'|'recorded'|'review'|'done' }
 type Quote = CRMQuote & { helcimReservation?:Reservation; depositGateway?:string }
 
 export function usesHelcim(q:Quote) {
@@ -68,14 +68,16 @@ async function invoiceFor(r:ReturnType<typeof identity>, create=false) {
   return i
 }
 
-export async function helcimQuoteUrl(quote:Quote,lead:CRMLead) {
+export async function helcimQuoteUrl(quote:Quote,lead:CRMLead,version?:string,limit?:number) {
   const r=identity(quote,lead)
   if (quote.depositPaidAt || lead.depositDate || quote.paymentRecords?.length ||
       ['booked','completed','lost','customer_success'].includes(lead.stage)) throw new Error('Checkout unavailable')
   // Only the winning quote revision may POST. After ambiguous failure look up the original invoice.
   const create=!quote.helcimReservation
   if (create) {
-    const reserved:Quote={...quote,helcimReservation:{...r,state:'pending'}}
+    const consent=version==='helcim-balance-v1' && limit && limit>0 && limit===Math.round((quote.total-quote.deposit)*100)
+      ? {consentAt:new Date().toISOString(),consentVersion:version,maxBalance:limit} : {}
+    const reserved:Quote={...quote,helcimReservation:{...r,...consent,state:'pending'}}
     const saved:Quote=await saveSalesQuote(reserved)
     if (saved.helcimReservation?.invoice!==r.invoice) throw new Error('Reservation unavailable')
   }
@@ -107,7 +109,7 @@ export async function reconcileHelcimQuote(id:string) {
       quote.depositPaidAmount || quote.paymentRecords?.length) throw new Error('Conflicting deposit')
   const record=buildPaymentRecord({quote,lead,amount,kind:'deposit',method:'credit_card',reference,recordedBy:'Helcim'})
   const paid:Quote={...quote,depositPaidAmount:amount,depositPaidMethod:'other',depositPaidNote:reference,
-    depositPaidAt:record.paidAt,paymentRecords:[record],helcimReservation:{...r,state:'recorded'}}
+    depositPaidAt:record.paidAt,paymentRecords:[record],helcimReservation:{...quote.helcimReservation,...r,state:'recorded'}}
   if (bookingDecision(lead,paid).reason!=='accepted_and_deposit_satisfied' || !snapshot.updatedAt) throw new Error('Review booking')
   const saved:Quote=await saveSalesQuote(paid)
   await saveSalesLead({...lead,stage:'booked',bookedAt:record.paidAt,paymentStatus:amount===quote.total?'paid_in_full':'deposit_received',
@@ -129,7 +131,7 @@ export async function reconcileHelcimQuote(id:string) {
       idempotencyKey:reference+':sms',body:buildDepositConfirmationSms({customerName:lead.name,brandName:brand.name,amount,receiptUrl})}) : Promise.resolve()
   ])
   const failed=results.flatMap((result,i)=>result.status==='rejected'?[i]:[])
-  const final:Quote={...saved,helcimReservation:{...r,state:failed.length?'review':'done'}}
+  const final:Quote={...saved,helcimReservation:{...quote.helcimReservation,...r,state:failed.length?'review':'done'}}
   await saveSalesQuote(final)
   if (failed.length) throw new Error('Notification review required: '+failed.join(','))
   return 'recorded'

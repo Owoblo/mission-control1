@@ -1,3 +1,5 @@
+import { usesHelcim } from '@/lib/server/helcim-pilot'
+import { helcimBalance } from '@/lib/server/helcim-balance'
 import { withFinancialCommand, persistFinancialProjection } from '@/lib/server/financial-command'
 /**
  * POST /api/sales/stripe/charge-balance
@@ -38,6 +40,9 @@ async function handlePayment(request: Request) {
     }
     if (!canHandleLeadPayments(session, lead)) {
       return NextResponse.json({ error: 'You do not have permission to charge cards for this lead.' }, { status: 403 })
+    }
+    if (usesHelcim(quote)) {
+      return await helcimBalance(quote,lead,'charge',amountOverride,session?.name||'Staff')
     }
     const stripeAccount = requireStripeAccountForLead(lead)
     assertQuoteStripeAccount(quote, stripeAccount.key)

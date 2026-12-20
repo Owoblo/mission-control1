@@ -35,6 +35,7 @@ import {
 } from 'lucide-react'
 
 type PublicQuote = {
+  helcimCheckout?:boolean
   id: string
   number: string
   moveDate?: string
@@ -1096,6 +1097,9 @@ function QuoteAcceptPageInner() {
     if (!ensureTermsAccepted()) return
     try {
       setStripeLoading(true)
+      const helcimConsent=quote?.helcimCheckout && quote.total>quote.deposit && window.confirm(
+        'Allow Saturn Star to reuse this card for a temporary hold before dispatch and to collect the approved remaining balance after service, up to CAD $'+(quote.total-quote.deposit).toFixed(2)+'? Select Cancel to pay only the deposit without authorizing card reuse.'
+      )
       const r = await fetch('/api/sales/stripe/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

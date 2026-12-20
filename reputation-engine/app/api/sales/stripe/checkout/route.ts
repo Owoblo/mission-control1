@@ -13,7 +13,7 @@ const CURRENT_QUOTE_TERMS_VERSION = '2026-08-21-scope-confirmation'
 
 export async function POST(request: Request) {
   try {
-    const { quoteId, token, successUrl, cancelUrl, termsAccepted, termsVersion, scopeConfirmed } = (await request.json()) as {
+    const { quoteId, token, successUrl, cancelUrl, termsAccepted, termsVersion, scopeConfirmed, helcimConsent, consentLimit } = (await request.json()) as {
       quoteId: string
       token?: string
       successUrl?: string
@@ -21,6 +21,8 @@ export async function POST(request: Request) {
       termsAccepted?: boolean
       termsVersion?: string
       scopeConfirmed?: boolean
+      helcimConsent?: string
+      consentLimit?: number
     }
 
     if (!quoteId) return NextResponse.json({ error: 'quoteId is required' }, { status: 400 })
@@ -109,7 +111,7 @@ export async function POST(request: Request) {
     }
     if (usesHelcim(quote)) {
       try {
-        return NextResponse.json({url:await helcimQuoteUrl(quote,lead)}, {headers:{'Cache-Control':'no-store'}})
+        return NextResponse.json({url:await helcimQuoteUrl(quote,lead,helcimConsent,consentLimit)}, {headers:{'Cache-Control':'no-store'}})
       } catch {
         return NextResponse.json({error:'Helcim checkout unavailable. No charge was made by this request.'},{status:409})
       }
