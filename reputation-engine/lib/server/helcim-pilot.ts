@@ -1,5 +1,5 @@
 import { requireEnv, getAppBaseUrl } from './runtime'
-import { getSalesLead, getSalesQuote, saveSalesLead, saveSalesQuote, saveFollowUpLog } from './sales-repository'
+import { getSalesLeadForUpdate, getSalesQuote, saveSalesLead, saveSalesQuote, saveFollowUpLog } from './sales-repository'
 import { sendSalesMessage } from './sales-messaging'
 import { sendDepositReceipt } from './deposit-receipts'
 import { sendRepAlertEmail } from './internal-notifications'
@@ -49,7 +49,8 @@ export async function helcimQuoteUrl(quote:CRMQuote,lead:CRMLead) {
 export async function reconcileHelcimQuote() {
   const quote = await getSalesQuote(requireEnv('HELCIM_TEST_QUOTE_ID'))
   if (!quote?.leadId || quote.status !== 'accepted') return 'pending'
-  const lead = await getSalesLead(quote.leadId)
+  const snapshot = await getSalesLeadForUpdate(quote.leadId)
+  const lead = snapshot?.lead
   if (!lead || !lead.email) throw new Error('Missing lead')
   const invoice = await invoiceFor(quote,lead)
   if (invoice.status !== 'PAID') return 'pending'
@@ -67,10 +68,10 @@ export async function reconcileHelcimQuote() {
   const record = existing || buildPaymentRecord({quote,lead,amount:10,kind:'deposit',method:'credit_card',reference,recordedBy:'Helcim'})
   const paid:CRMQuote = {...quote,depositPaidAmount:10,depositPaidMethod:'other',depositPaidNote:reference,
     depositPaidAt:record.paidAt,paymentRecords:[record]}
-  if (bookingDecision(lead,paid).reason!=='accepted_and_deposit_satisfied' || !lead.updatedAt) throw new Error('Review booking')
+  if (bookingDecision(lead,paid).reason!=='accepted_and_deposit_satisfied' || !snapshot.updatedAt) throw new Error('Review booking')
   if (!existing) await saveSalesQuote(paid)
   await saveSalesLead({...lead,stage:'booked',bookedAt:record.paidAt,paymentStatus:'paid_in_full',depositAmount:10,
-    depositDate:record.paidAt.slice(0,10),depositMethod:'Helcim',followUpDate:undefined,followUpNote:undefined},lead.updatedAt)
+    depositDate:record.paidAt.slice(0,10),depositMethod:'Helcim',followUpDate:undefined,followUpNote:undefined},snapshot.updatedAt)
   const brand=getReceiptBrand(lead,paid)
   const mail=buildBookingConfirmationEmail(lead.name,brand,lead.moveDate,lead.originCity,lead.destCity)
   const receiptUrl=getAppBaseUrl('https://go.quote2move.com')+'/receipt?id='+encodeURIComponent(quote.id)+'&token='+encodeURIComponent(record.publicToken)
