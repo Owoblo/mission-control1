@@ -866,7 +866,7 @@ function AcceptBlock({
       <p className="mx-auto mb-8 mt-3 max-w-md text-base leading-7 text-white/55">
         {invoiceStyleTerms
           ? `Approve the estimate and terms now. Billing will be handled by ${paymentTermsLabel(quote.paymentTerms).toLowerCase()} after office confirmation.`
-          : 'Pay your deposit now to confirm your booking. Your card is saved on file — balance is due after the move.'}
+          : 'Pay your deposit now to confirm your booking. Any remaining balance is due after the move.'}
       </p>
       <button
         onClick={invoiceStyleTerms ? acceptOrRequestTerms : payOrRequestTerms}
@@ -1327,7 +1327,7 @@ function QuoteAcceptPageInner() {
                 <div className="text-sm text-white/60 mb-5 leading-5">
                   {invoiceStyleTerms
                     ? `Confirm the scope and terms. Billing will be handled by ${paymentTermsLabel(quote.paymentTerms).toLowerCase()}.`
-                    : `$${DEPOSIT} deposit holds your spot. Card saved on file — balance due on move day.`}
+                    : `$${DEPOSIT} deposit holds your spot. Any remaining balance is due on move day.`}
                 </div>
                 <button
                   onClick={() => invoiceStyleTerms ? void confirmAccept() : void payDepositStripe()}
