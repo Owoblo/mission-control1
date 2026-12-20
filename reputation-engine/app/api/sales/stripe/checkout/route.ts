@@ -1,5 +1,4 @@
-import { readEnv } from '@/lib/server/runtime'
-import { helcimQuoteUrl } from '@/lib/server/helcim-pilot'
+import { helcimQuoteUrl, usesHelcim } from '@/lib/server/helcim-pilot'
 import { createReservedCheckout } from '@/lib/server/checkout-operation'
 import { NextResponse } from 'next/server'
 import { ensureStripeCustomerForLead } from '@/lib/server/stripe-payments'
@@ -108,7 +107,7 @@ export async function POST(request: Request) {
         amount: Number(quote.depositPaidAmount || lead.depositAmount || 0),
       }, { status: 409 })
     }
-    if (quote.id === readEnv('HELCIM_TEST_QUOTE_ID')) {
+    if (usesHelcim(quote)) {
       try {
         return NextResponse.json({url:await helcimQuoteUrl(quote,lead)}, {headers:{'Cache-Control':'no-store'}})
       } catch {
