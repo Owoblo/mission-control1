@@ -1,3 +1,4 @@
+import { helcimEmail } from './helcim-email'
 import { sendProviderEmail } from '@/lib/server/email-provider'
 import { readEnv } from '@/lib/server/runtime'
 import type { ReceiptBrand } from '@/lib/receipt-brand'
@@ -206,7 +207,8 @@ export function buildDepositReceiptEmail(payload: DepositReceiptPayload) {
 }
 
 export async function sendDepositReceipt(payload: DepositReceiptPayload) {
-  const { subject, html, plain } = buildDepositReceiptEmail(payload)
+  const { subject, html, plain } = payload.paymentMethod==='Helcim' && payload.brand && payload.receiptUrl && payload.receiptNumber && !payload.paymentKind
+    ? helcimEmail(payload,false) : buildDepositReceiptEmail(payload)
   const receipt = await sendProviderEmail({
     from: `${payload.brand?.fullName || 'Saturn Star Movers'} <info@starmovers.ca>`,
     to: payload.toEmail, subject, text: plain, html,

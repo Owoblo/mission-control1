@@ -9,22 +9,11 @@ import { sendSalesMessage } from './sales-messaging'
 import { sendDepositReceipt } from './deposit-receipts'
 import { sendRepAlertEmail } from './internal-notifications'
 import { buildPaymentRecord } from '../payment-records'
-import { getReceiptBrand, type ReceiptBrand } from '../receipt-brand'
+import { getReceiptBrand } from '../receipt-brand'
 import { bookingDecision } from '../booking-policy'
 import type { CRMQuote, CRMLead } from '../types'
 
-function buildBookingConfirmationEmail(name: string, brand: ReceiptBrand, moveDate?: string, originCity?: string, destCity?: string) {
-  const first = (name || 'there').split(' ')[0]
-  const dateLine = moveDate ? new Date(moveDate).toLocaleDateString('en-CA', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) : 'TBD'
-  const route = originCity && destCity ? `${originCity} → ${destCity}` : originCity || destCity || 'TBD'
-  return {
-    subject: `Your Move is Confirmed — ${brand.fullName}`,
-    html: `<div style="font-family:system-ui,sans-serif;max-width:540px;margin:0 auto;color:#1a1a1a;"><div style="background:#071421;padding:32px 24px;border-radius:12px 12px 0 0;text-align:center;"><div style="color:#C99700;font-size:24px;font-weight:700;">${brand.fullName}</div></div><div style="background:#fff;border:1px solid #e5e7eb;border-top:none;padding:32px 24px;border-radius:0 0 12px 12px;"><h1 style="font-size:20px;font-weight:700;margin:0 0 8px;">Hi ${first} — your move is confirmed!</h1><p style="color:#555;margin:0 0 24px;line-height:1.6;">We have everything locked in. Move date: <strong>${dateLine}</strong> · Route: <strong>${route}</strong>.</p><p style="color:#555;font-size:14px;line-height:1.6;">Our team will reach out 48 hours before your move with crew details. Questions? <strong>${brand.phone}</strong></p></div></div>`,
-    text: `Hi ${first}, your move with ${brand.fullName} is confirmed for ${dateLine} (${route}). We'll reach out 48 hours before. Questions? ${brand.phone}`,
-  }
-}
-
-
+import { helcimEmail } from './helcim-email'
 
 type Reservation = { phone?:boolean; cardAvailable?:boolean; consentAt?:string; consentVersion?:string; maxBalance?:number; invoice:string; cents:number; lead:string; state:'pending'|'recorded'|'review'|'done' }
 type Quote = CRMQuote & { helcimReservation?:Reservation; depositGateway?:string }
@@ -145,15 +134,16 @@ export async function reconcileHelcimQuote(id:string) {
   await saveSalesLead({...lead,stage:'booked',bookedAt:record.paidAt,paymentStatus:amount===quote.total?'paid_in_full':'deposit_received',
     depositAmount:amount,depositDate:record.paidAt.slice(0,10),depositMethod:'Helcim',followUpDate:undefined,followUpNote:undefined},snapshot.updatedAt)
   const brand=getReceiptBrand(lead,paid)
-  const mail=buildBookingConfirmationEmail(lead.name,brand,lead.moveDate,lead.originCity,lead.destCity)
   const receiptUrl=getAppBaseUrl('https://go.quote2move.com')+'/receipt?id='+encodeURIComponent(quote.id)+'&token='+encodeURIComponent(record.publicToken)
+  const receipt={toEmail:lead.email,toName:lead.name,quoteNumber:quote.number,moveDate:quote.moveDate,
+      originCity:quote.originCity,destCity:quote.destCity,depositAmount:amount,balanceAmount:Math.round((quote.total-amount)*100)/100,totalAmount:quote.total,
+      paymentMethod:'Helcim',receiptNumber:record.receiptNumber,receiptUrl,paidAt:record.paidAt,reference,brand}
+  const mail=helcimEmail(receipt,true)
   const results=await Promise.allSettled([
     saveFollowUpLog({id:'fu_helcim_'+tx.transactionId,leadId:lead.id,type:'status_change',date:record.paidAt,createdAt:record.paidAt,notes:'Helcim deposit confirmed CAD '+amount.toFixed(2)}),
     sendSalesMessage({channel:'email',to:lead.email,subject:mail.subject,body:mail.text,htmlBody:mail.html,
       leadId:lead.id,quoteId:quote.id,actor:'automation',actorName:brand.name,idempotencyKey:reference+':booking'}),
-    sendDepositReceipt({toEmail:lead.email,toName:lead.name,quoteNumber:quote.number,moveDate:quote.moveDate,
-      originCity:quote.originCity,destCity:quote.destCity,depositAmount:amount,balanceAmount:Math.round((quote.total-amount)*100)/100,totalAmount:quote.total,
-      paymentMethod:'Helcim',receiptNumber:record.receiptNumber,receiptUrl,paidAt:record.paidAt,reference,brand}),
+    sendDepositReceipt(receipt),
 
     depositAlert(lead,quote,amount),
     scheduleMoveReminder(lead.id),
