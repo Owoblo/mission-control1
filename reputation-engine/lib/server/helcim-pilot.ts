@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto'
+import { resolveStripeAccountKeyForLead } from './stripe-accounts'
+import { requireSupabaseEnv } from './runtime'
+import { scheduleMoveReminder } from './sales-automation'
+import { buildDepositConfirmationSms } from '../deposit-confirmation'
 import { requireEnv, getAppBaseUrl } from './runtime'
 import { getSalesLeadForUpdate, getSalesQuote, saveSalesLead, saveSalesQuote, saveFollowUpLog } from './sales-repository'
 import { sendSalesMessage } from './sales-messaging'
@@ -20,74 +25,124 @@ function buildBookingConfirmationEmail(name: string, brand: ReceiptBrand, moveDa
 }
 
 
-async function readHelcim(path:string) {
-  const response = await fetch('https://api.helcim.com/v2/'+path, {
-    headers:{'api-token':requireEnv('HELCIM_API_TOKEN')}, redirect:'error', cache:'no-store'
+
+type Reservation = { invoice:string; cents:number; lead:string; state:'pending'|'recorded'|'review'|'done' }
+type Quote = CRMQuote & { helcimReservation?:Reservation; depositGateway?:string }
+
+export function usesHelcim(q:Quote) {
+  return q.depositGateway==='helcim' || !!q.helcimReservation
+}
+
+async function api(path:string, body?:object) {
+  const res=await fetch('https://api.helcim.com/v2/'+path,{
+    method:body?'POST':'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(9000),
+    headers:{'api-token':requireEnv('HELCIM_API_TOKEN'),'Content-Type':'application/json'},
+    body:body?JSON.stringify(body):undefined
   })
-  if (!response.ok) throw new Error('Helcim lookup failed')
-  return response.json()
+  if (!res.ok) throw new Error('Helcim lookup failed: '+res.status)
+  return res.json()
 }
 
-async function invoiceFor(quote:CRMQuote, lead:CRMLead) {
-  if (quote.id !== requireEnv('HELCIM_TEST_QUOTE_ID') || quote.leadId !== lead.id ||
-      lead.email?.toLowerCase() !== 'business@starmovers.ca' || quote.status !== 'accepted' ||
-      !quote.termsAcceptedAt || Number(quote.deposit)!==10 || Number(quote.total)!==10 ||
-      !/^\d+$/.test(requireEnv('HELCIM_TEST_INVOICE_ID'))) throw new Error('Test quote mismatch')
-  const invoice = await readHelcim('invoices/'+requireEnv('HELCIM_TEST_INVOICE_ID'))
-  if (invoice.invoiceNumber !== quote.number || invoice.currency !== 'CAD' || Number(invoice.amount)!==10 ||
-      invoice.type !== 'INVOICE' || Number(invoice.convenienceFee)!==0) throw new Error('Invoice mismatch')
-  return invoice
+function identity(quote:Quote,lead:CRMLead) {
+  const cents=Math.round(quote.deposit*100)
+  if (!usesHelcim(quote) || !lead.id || !quote.id || !lead.email || lead.id!==quote.leadId ||
+      !lead.branch || resolveStripeAccountKeyForLead(lead)!=='saturn' || quote.status!=='accepted' ||
+      !quote.termsAcceptedAt || !Number.isSafeInteger(cents) || cents<=0 || cents/100!==Number(quote.deposit) ||
+      !Number.isFinite(quote.total) || quote.total<quote.deposit || quote.depositStripeSessionId ||
+      quote.depositStripePaymentIntentId) throw new Error('Ineligible Helcim deposit')
+  const invoice='SS'+createHash('sha256').update(JSON.stringify([quote.id,lead.id,cents])).digest('hex').slice(0,18)
+  const saved=quote.helcimReservation
+  if (saved && (saved.invoice!==invoice || saved.lead!==lead.id || saved.cents!==cents)) throw new Error('Deposit changed')
+  return {invoice,cents,lead:lead.id}
 }
 
-export async function helcimQuoteUrl(quote:CRMQuote,lead:CRMLead) {
-  const invoice = await invoiceFor(quote,lead)
-  if (invoice.status !== 'DUE' || !invoice.token || lead.depositDate || quote.paymentRecords?.length ||
-      lead.stage !== 'quoted') throw new Error('Checkout unavailable')
+async function invoiceFor(r:ReturnType<typeof identity>, create=false) {
+  const matches=await api('invoices?invoiceNumber='+r.invoice)
+  if (!Array.isArray(matches)) throw new Error('Cannot verify invoice')
+  const list=matches.filter(i=>i.invoiceNumber===r.invoice)
+  if (!list.length && create) list.push(await api('invoices',{invoiceNumber:r.invoice,currency:'CAD',convenienceFeeEnabled:false,
+    lineItems:[{description:'Saturn Star moving deposit',quantity:1,price:r.cents/100}]}))
+  const i=list[0]
+  if (list.length!==1 || i.invoiceNumber!==r.invoice || i.currency!=='CAD' || Number(i.amount)!==r.cents/100 ||
+      i.type!=='INVOICE' || Number(i.convenienceFee)!==0) throw new Error('Invoice mismatch')
+  return i
+}
+
+export async function helcimQuoteUrl(quote:Quote,lead:CRMLead) {
+  const r=identity(quote,lead)
+  if (quote.depositPaidAt || lead.depositDate || quote.paymentRecords?.length ||
+      ['booked','completed','lost','customer_success'].includes(lead.stage)) throw new Error('Checkout unavailable')
+  // Only the winning quote revision may POST. After ambiguous failure look up the original invoice.
+  const create=!quote.helcimReservation
+  if (create) {
+    const reserved:Quote={...quote,helcimReservation:{...r,state:'pending'}}
+    const saved:Quote=await saveSalesQuote(reserved)
+    if (saved.helcimReservation?.invoice!==r.invoice) throw new Error('Reservation unavailable')
+  }
+  const invoice=await invoiceFor(r,create)
+  if (invoice.status!=='DUE' || !invoice.token) throw new Error('Checkout unavailable')
   return 'https://saturn-star-movers.myhelcim.com/order/?token='+encodeURIComponent(invoice.token)
 }
 
-export async function reconcileHelcimQuote() {
-  const quote = await getSalesQuote(requireEnv('HELCIM_TEST_QUOTE_ID'))
-  if (!quote?.leadId || quote.status !== 'accepted') return 'pending'
-  const snapshot = await getSalesLeadForUpdate(quote.leadId)
-  const lead = snapshot?.lead
-  if (!lead || !lead.email) throw new Error('Missing lead')
-  const invoice = await invoiceFor(quote,lead)
-  if (invoice.status !== 'PAID') return 'pending'
-  const txs = await readHelcim('card-transactions?invoiceNumber='+encodeURIComponent(quote.number))
+export async function reconcileHelcimQuote(id:string) {
+  const quote:Quote|null=await getSalesQuote(id)
+  if (!quote?.leadId || quote.helcimReservation?.state!=='pending') return 'inactive'
+  const snapshot=await getSalesLeadForUpdate(quote.leadId)
+  if (!snapshot || !snapshot.lead.email) throw new Error('Missing lead')
+  const lead=snapshot.lead
+  if (!lead.email) throw new Error('Missing recipient')
+  const r=identity(quote,lead)
+  const amount=r.cents/100
+  const invoice=await invoiceFor(r)
+  if (invoice.status!=='PAID') return 'pending'
+  const txs=await api('card-transactions?invoiceNumber='+r.invoice)
   if (!Array.isArray(txs)) throw new Error('Invalid transaction response')
-  const approved = txs.filter(t=>t.invoiceNumber===quote.number && t.status==='APPROVED')
-  const tx = approved[0]
+  const approved=txs.filter(t=>t.invoiceNumber===r.invoice && t.status==='APPROVED')
+  const tx=approved[0]
   if (approved.length!==1 || String(tx.type).toLowerCase()!=='purchase' || tx.currency!=='CAD' ||
-      Number(tx.amount)!==10 || !/^[1-9]\d*$/.test(String(tx.transactionId))) throw new Error('Payment requires review')
-  const reference = 'helcim:'+tx.transactionId
-  const existing = quote.paymentRecords?.find(p=>p.reference===reference && p.kind==='deposit' && p.amount===10)
-  if (existing && lead.stage==='booked') return 'already recorded'
-  if (lead.stage!=='quoted' || lead.depositDate || lead.paymentStatus==='deposit_received' || lead.paymentStatus==='paid_in_full' ||
-     (!existing && (quote.depositPaidAt || quote.depositPaidAmount || quote.paymentRecords?.length))) throw new Error('Conflicting payment')
-  const record = existing || buildPaymentRecord({quote,lead,amount:10,kind:'deposit',method:'credit_card',reference,recordedBy:'Helcim'})
-  const paid:CRMQuote = {...quote,depositPaidAmount:10,depositPaidMethod:'other',depositPaidNote:reference,
-    depositPaidAt:record.paidAt,paymentRecords:[record]}
+      Number(tx.amount)!==amount || !/^[1-9]\d*$/.test(String(tx.transactionId))) throw new Error('Payment requires review')
+  const reference='helcim:'+tx.transactionId
+  if (['lost','completed','booked','customer_success'].includes(lead.stage) || lead.depositDate ||
+      lead.paymentStatus==='deposit_received' || lead.paymentStatus==='paid_in_full' || quote.depositPaidAt ||
+      quote.depositPaidAmount || quote.paymentRecords?.length) throw new Error('Conflicting deposit')
+  const record=buildPaymentRecord({quote,lead,amount,kind:'deposit',method:'credit_card',reference,recordedBy:'Helcim'})
+  const paid:Quote={...quote,depositPaidAmount:amount,depositPaidMethod:'other',depositPaidNote:reference,
+    depositPaidAt:record.paidAt,paymentRecords:[record],helcimReservation:{...r,state:'recorded'}}
   if (bookingDecision(lead,paid).reason!=='accepted_and_deposit_satisfied' || !snapshot.updatedAt) throw new Error('Review booking')
-  if (!existing) await saveSalesQuote(paid)
-  await saveSalesLead({...lead,stage:'booked',bookedAt:record.paidAt,paymentStatus:'paid_in_full',depositAmount:10,
-    depositDate:record.paidAt.slice(0,10),depositMethod:'Helcim',followUpDate:undefined,followUpNote:undefined},snapshot.updatedAt)
+  const saved:Quote=await saveSalesQuote(paid)
+  await saveSalesLead({...lead,stage:'booked',bookedAt:record.paidAt,paymentStatus:amount===quote.total?'paid_in_full':'deposit_received',
+    depositAmount:amount,depositDate:record.paidAt.slice(0,10),depositMethod:'Helcim',followUpDate:undefined,followUpNote:undefined},snapshot.updatedAt)
   const brand=getReceiptBrand(lead,paid)
   const mail=buildBookingConfirmationEmail(lead.name,brand,lead.moveDate,lead.originCity,lead.destCity)
   const receiptUrl=getAppBaseUrl('https://go.quote2move.com')+'/receipt?id='+encodeURIComponent(quote.id)+'&token='+encodeURIComponent(record.publicToken)
   const results=await Promise.allSettled([
-    saveFollowUpLog({id:'fu_helcim_'+tx.transactionId,leadId:lead.id,type:'status_change',date:record.paidAt,createdAt:record.paidAt,notes:'CAD $10 Helcim test deposit confirmed.'}),
+    saveFollowUpLog({id:'fu_helcim_'+tx.transactionId,leadId:lead.id,type:'status_change',date:record.paidAt,createdAt:record.paidAt,notes:'Helcim deposit confirmed CAD '+amount.toFixed(2)}),
     sendSalesMessage({channel:'email',to:lead.email,subject:mail.subject,body:mail.text,htmlBody:mail.html,
       leadId:lead.id,quoteId:quote.id,actor:'automation',actorName:brand.name,idempotencyKey:reference+':booking'}),
     sendDepositReceipt({toEmail:lead.email,toName:lead.name,quoteNumber:quote.number,moveDate:quote.moveDate,
-      originCity:quote.originCity,destCity:quote.destCity,depositAmount:10,balanceAmount:0,totalAmount:10,
+      originCity:quote.originCity,destCity:quote.destCity,depositAmount:amount,balanceAmount:Math.round((quote.total-amount)*100)/100,totalAmount:quote.total,
       paymentMethod:'Helcim',receiptNumber:record.receiptNumber,receiptUrl,paidAt:record.paidAt,reference,brand}),
-    sendRepAlertEmail('Helcim test deposit received — '+quote.number,'<p>CAD $10 received for the owner test. No crew dispatch required.</p>')
+
+    sendRepAlertEmail('Helcim deposit received — '+quote.number,'<p>CAD $'+amount.toFixed(2)+' deposit received. Check the booking in the CRM.</p>'),
+    scheduleMoveReminder(lead.id),
+    lead.phone ? sendSalesMessage({channel:'sms',to:lead.phone,leadId:lead.id,quoteId:quote.id,actor:'automation',actorName:brand.name,
+      idempotencyKey:reference+':sms',body:buildDepositConfirmationSms({customerName:lead.name,brandName:brand.name,amount,receiptUrl})}) : Promise.resolve()
   ])
-  const failed=results.flatMap((r,i)=>r.status==='rejected'?[i]:[])
-  if (failed.length) {
-    console.error('Helcim test requires notification review',failed)
-    throw new Error('Check notification delivery before retrying')
-  }
+  const failed=results.flatMap((result,i)=>result.status==='rejected'?[i]:[])
+  const final:Quote={...saved,helcimReservation:{...r,state:failed.length?'review':'done'}}
+  await saveSalesQuote(final)
+  if (failed.length) throw new Error('Notification review required: '+failed.join(','))
   return 'recorded'
+}
+
+export async function reconcilePending() {
+  const {url,headers}=requireSupabaseEnv()
+  const res=await fetch(url+'/rest/v1/crm_quotes?deleted=eq.false&data->helcimReservation->>state=eq.pending&select=id&order=id.asc',{headers,cache:'no-store'})
+  if (!res.ok) throw new Error('Cannot read pending deposits')
+  const rows=await res.json() as {id:string}[]
+  const start=rows.length?(Math.floor(Date.now()/120000)*8)%rows.length:0
+  const batch=rows.slice(start).concat(rows.slice(0,start)).slice(0,8)
+  const results=await Promise.allSettled(batch.map(row=>reconcileHelcimQuote(row.id)))
+  const errors=results.filter(r=>r.status==='rejected').length
+  return {checked:batch.length,errors}
 }
