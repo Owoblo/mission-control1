@@ -1,4 +1,4 @@
-import { helcimQuoteUrl, usesHelcim } from '@/lib/server/helcim-pilot'
+import { helcimCheckoutToken, usesHelcim } from '@/lib/server/helcim-pilot'
 import { createReservedCheckout } from '@/lib/server/checkout-operation'
 import { NextResponse } from 'next/server'
 import { ensureStripeCustomerForLead } from '@/lib/server/stripe-payments'
@@ -111,7 +111,7 @@ export async function POST(request: Request) {
     }
     if (usesHelcim(quote)) {
       try {
-        return NextResponse.json({url:await helcimQuoteUrl(quote,lead,helcimConsent,consentLimit)}, {headers:{'Cache-Control':'no-store'}})
+        return NextResponse.json({helcimCheckoutToken:await helcimCheckoutToken(quote,lead,helcimConsent,consentLimit)}, {headers:{'Cache-Control':'no-store'}})
       } catch {
         return NextResponse.json({error:'Helcim checkout unavailable. No charge was made by this request.'},{status:409})
       }

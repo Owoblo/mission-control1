@@ -1,6 +1,7 @@
 'use client'
 
 import Image from 'next/image'
+import { openHelcim } from '@/lib/open-helcim'
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { deriveMoveLogisticsPlan } from '@/lib/move-logistics'
@@ -1001,7 +1002,29 @@ function QuoteAcceptPageInner() {
   const previewMode = searchParams.get('preview') === '1'
   const printMode = searchParams.get('print') === '1'
   const justPaid = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('paid') === '1'
-  const depositConfirmed = justPaid || quote?.depositPaid === true
+  const depositConfirmed = (justPaid && !quote?.helcimCheckout) || quote?.depositPaid === true
+  const [verifying, setVerifying] = useState(false)
+  const checkoutBusy=useRef(false)
+  useEffect(()=>{
+    if (!verifying || !id || !token) return
+    let stopped=false
+    let timer:number
+    async function check() {
+      try {
+        const res=await fetch('/api/public/quotes/'+encodeURIComponent(id!)+'?'+new URLSearchParams({token:token!}),{cache:'no-store'})
+        const data=await res.json()
+        if (!stopped && res.ok && data.quote?.depositPaid===true) {
+          setQuote(data.quote)
+          setAccepted(true)
+          setVerifying(false)
+          return
+        }
+      } catch { /* transient failure, keep waiting for the verified receipt */ }
+      if (!stopped) timer=window.setTimeout(check,10000)
+    }
+    void check()
+    return ()=>{stopped=true;clearTimeout(timer)}
+  },[verifying,id,token])
 
   useEffect(() => {
     async function load() {
@@ -1093,8 +1116,9 @@ function QuoteAcceptPageInner() {
   }
 
   async function payDepositStripe() {
-    if (!id) return
+    if (!id || verifying || checkoutBusy.current || depositConfirmed) return
     if (!ensureTermsAccepted()) return
+    checkoutBusy.current=true
     try {
       setStripeLoading(true)
       const helcimConsent=quote?.helcimCheckout && quote.total>quote.deposit && window.confirm(
@@ -1105,12 +1129,17 @@ function QuoteAcceptPageInner() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ quoteId: id, token, termsAccepted: true, scopeConfirmed: true, termsVersion: QUOTE_TERMS_VERSION, helcimConsent:helcimConsent?'helcim-balance-v1':undefined, consentLimit:quote?Math.round((quote.total-quote.deposit)*100):0 }),
       })
-      const payload = await r.json() as { url?: string; error?: string }
+      const payload = await r.json() as { url?: string; error?: string; helcimCheckoutToken?:string }
+      if (r.ok && payload.helcimCheckoutToken) {
+        if (await openHelcim(payload.helcimCheckoutToken)) setVerifying(true)
+        return
+      }
       if (!r.ok || !payload.url) throw new Error(payload.error || 'Could not create payment session')
       window.location.href = payload.url
     } catch (err) {
       setError((err as Error).message)
     } finally {
+      checkoutBusy.current=false
       setStripeLoading(false)
     }
   }
@@ -1158,6 +1187,14 @@ function QuoteAcceptPageInner() {
     )
   }
 
+  if (verifying) return (
+    <main role="status" className="flex min-h-screen items-center justify-center bg-[#F7F4ED] p-6">
+      <div className="max-w-md rounded-xl bg-white p-8 text-center text-[#071421]">
+        <h1 className="text-xl font-semibold">Confirming your deposit</h1>
+        <p className="mt-3">Helcim reported success. Please don’t pay again. Your quote will update automatically once we verify the payment. This can take a few minutes.</p>
+      </div>
+    </main>
+  )
   if (error || !quote) return (
     <div className="flex min-h-screen items-center justify-center bg-[#F7F4ED] p-6">
       <div className="rounded-xl border border-[#071421]/15 bg-white p-8 text-center text-sm text-[#071421]/60 max-w-md">

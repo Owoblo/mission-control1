@@ -68,7 +68,7 @@ async function invoiceFor(r:ReturnType<typeof identity>, create=false) {
   return i
 }
 
-export async function helcimQuoteUrl(quote:Quote,lead:CRMLead,version?:string,limit?:number) {
+export async function helcimCheckoutToken(quote:Quote,lead:CRMLead,version?:string,limit?:number) {
   const r=identity(quote,lead)
   if (quote.depositPaidAt || lead.depositDate || quote.paymentRecords?.length ||
       ['booked','completed','lost','customer_success'].includes(lead.stage)) throw new Error('Checkout unavailable')
@@ -82,8 +82,13 @@ export async function helcimQuoteUrl(quote:Quote,lead:CRMLead,version?:string,li
     if (saved.helcimReservation?.invoice!==r.invoice) throw new Error('Reservation unavailable')
   }
   const invoice=await invoiceFor(r,create)
-  if (invoice.status!=='DUE' || !invoice.token) throw new Error('Checkout unavailable')
-  return 'https://saturn-star-movers.myhelcim.com/order/?token='+encodeURIComponent(invoice.token)
+  if (invoice.status!=='DUE') throw new Error('Checkout unavailable')
+  const session=await api('helcim-pay/initialize',{
+    paymentType:'purchase', paymentMethod:'cc', currency:'CAD', amount:r.cents/100,
+    invoiceNumber:invoice.invoiceNumber, allowPartial:0, hasConvenienceFee:0,
+  })
+  if (typeof session.checkoutToken!=='string' || !session.checkoutToken.trim()) throw new Error('Missing checkout token')
+  return session.checkoutToken
 }
 
 export async function reconcileHelcimQuote(id:string) {
