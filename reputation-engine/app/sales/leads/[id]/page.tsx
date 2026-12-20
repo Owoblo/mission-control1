@@ -542,15 +542,18 @@ export default function SalesLeadDetailPage() {
     return false
   }
 
-  const hasStoredPaymentCard = !!quote?.depositStripePaymentMethodId
+  const helcimState=(quote as (CRMQuote & {helcimReservation?:{state:string;consentAt?:string;cardAvailable?:boolean}})|null)?.helcimReservation
+  const helcimCard=!!(helcimState?.state==='done' && helcimState.consentAt && helcimState.cardAvailable)
+  const hasStoredPaymentCard = helcimState ? helcimCard : !!quote?.depositStripePaymentMethodId
   const storedPaymentCardLabel = useMemo(() => {
+    if (helcimCard) return 'Helcim'
     const brand = (quote?.depositStripeCardBrand || '').trim()
     const last4 = (quote?.depositStripeCardLast4 || '').trim()
     if (brand && last4) return `${brand.toUpperCase()} ending ${last4}`
     if (last4) return `Card ending ${last4}`
     if (brand) return `${brand.toUpperCase()} card`
     return 'Card on file'
-  }, [quote?.depositStripeCardBrand, quote?.depositStripeCardLast4])
+  }, [helcimCard, quote?.depositStripeCardBrand, quote?.depositStripeCardLast4])
 
   function applyLeadSnapshot(nextLead: CRMLead, options?: { hydrateForm?: boolean; preserveInventory?: boolean }) {
     const incomingRemovedKeys = new Set(nextLead.removedInventoryItemKeys || [])
@@ -2767,7 +2770,7 @@ export default function SalesLeadDetailPage() {
   async function chargeBalance(amountOverride?: number) {
     if (!lead || !quote) return
     if (!ensureLeadPaymentAccess()) return
-    if (!quote.depositStripePaymentMethodId) {
+    if (!hasStoredPaymentCard) {
       setError('No card is saved on file for this customer yet.')
       return
     }

@@ -26,7 +26,7 @@ function buildBookingConfirmationEmail(name: string, brand: ReceiptBrand, moveDa
 
 
 
-type Reservation = { consentAt?:string; consentVersion?:string; maxBalance?:number; invoice:string; cents:number; lead:string; state:'pending'|'recorded'|'review'|'done' }
+type Reservation = { cardAvailable?:boolean; consentAt?:string; consentVersion?:string; maxBalance?:number; invoice:string; cents:number; lead:string; state:'pending'|'recorded'|'review'|'done' }
 type Quote = CRMQuote & { helcimReservation?:Reservation; depositGateway?:string }
 
 export function usesHelcim(q:Quote) {
@@ -131,7 +131,16 @@ export async function reconcileHelcimQuote(id:string) {
       idempotencyKey:reference+':sms',body:buildDepositConfirmationSms({customerName:lead.name,brandName:brand.name,amount,receiptUrl})}) : Promise.resolve()
   ])
   const failed=results.flatMap((result,i)=>result.status==='rejected'?[i]:[])
-  const final:Quote={...saved,helcimReservation:{...quote.helcimReservation,...r,state:failed.length?'review':'done'}}
+  let cardAvailable=false
+  if (quote.helcimReservation.consentAt && amount<quote.total) {
+    try {
+      const card=await api('card-transactions/'+tx.transactionId)
+      cardAvailable=String(card.transactionId)===String(tx.transactionId) && card.invoiceNumber===r.invoice &&
+        card.currency==='CAD' && card.status==='APPROVED' && Number(card.amount)===amount &&
+        typeof card.cardToken==='string' && !!card.cardToken.trim()
+    } catch { console.warn('Saved card lookup unavailable for verified deposit') }
+  }
+  const final:Quote={...saved,helcimReservation:{...quote.helcimReservation,...r,cardAvailable,state:failed.length?'review':'done'}}
   await saveSalesQuote(final)
   if (failed.length) throw new Error('Notification review required: '+failed.join(','))
   return 'recorded'
