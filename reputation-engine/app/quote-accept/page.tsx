@@ -1103,7 +1103,7 @@ function QuoteAcceptPageInner() {
       const r = await fetch('/api/sales/stripe/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ quoteId: id, token, termsAccepted: true, scopeConfirmed: true, termsVersion: QUOTE_TERMS_VERSION }),
+        body: JSON.stringify({ quoteId: id, token, termsAccepted: true, scopeConfirmed: true, termsVersion: QUOTE_TERMS_VERSION, helcimConsent:helcimConsent?'helcim-balance-v1':undefined, consentLimit:quote?Math.round((quote.total-quote.deposit)*100):0 }),
       })
       const payload = await r.json() as { url?: string; error?: string }
       if (!r.ok || !payload.url) throw new Error(payload.error || 'Could not create payment session')

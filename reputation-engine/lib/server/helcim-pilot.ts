@@ -74,7 +74,7 @@ export async function helcimQuoteUrl(quote:Quote,lead:CRMLead,version?:string,li
       ['booked','completed','lost','customer_success'].includes(lead.stage)) throw new Error('Checkout unavailable')
   // Only the winning quote revision may POST. After ambiguous failure look up the original invoice.
   const create=!quote.helcimReservation
-  if (create) {
+  if (create || quote.helcimReservation?.state==='pending') {
     const consent=version==='helcim-balance-v1' && limit && limit>0 && limit===Math.round((quote.total-quote.deposit)*100)
       ? {consentAt:new Date().toISOString(),consentVersion:version,maxBalance:limit} : {}
     const reserved:Quote={...quote,helcimReservation:{...r,...consent,state:'pending'}}
