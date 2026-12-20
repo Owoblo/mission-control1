@@ -1,3 +1,5 @@
+import { resolveStripeAccountKeyForLead } from '@/lib/server/stripe-accounts'
+import { readEnv } from '@/lib/server/runtime'
 import { NextResponse } from 'next/server'
 import { dateStamp, estimateLeadQuote, genQuoteNumber, getDefaultPaymentTerms, normalizeClient, normalizeQuote, uid } from '@/lib/sales'
 import { recordQuoteCreatedAudit } from '@/lib/server/sales-audit'
@@ -80,6 +82,8 @@ export async function POST(request: Request) {
     const paymentTerms = getDefaultPaymentTerms(quoteMoveType)
     const quote: CRMQuote = normalizeQuote({
       id: uid('qt'),
+      ...(lead.branch && resolveStripeAccountKeyForLead(lead)==='saturn' && readEnv('HELCIM_API_TOKEN') && !lead.parentQuoteId
+        ? {depositGateway:'helcim'} : {}),
       number: genQuoteNumber(lead.name),
       clientId: client.id,
       leadId: lead.id,
