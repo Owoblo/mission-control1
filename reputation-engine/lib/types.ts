@@ -1117,6 +1117,7 @@ export interface RealtorResearch {
 }
 
 export interface CRMLead {
+  queueHistory?: import('./sales-work-queue').RouteChange[]
   commercialDisposition?: import('./interaction-classification').InteractionDisposition
   commercialClassificationId?: number
   customerFeedback?: import("./customer-feedback").CustomerFeedback
