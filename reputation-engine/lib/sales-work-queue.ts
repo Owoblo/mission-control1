@@ -54,3 +54,14 @@ export function salesAutomationExclusion(lead: Input): string | null {
 export function torontoDate(now = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
 }
+
+/** Display-only backlog. Missing dates and active commitments stay in the main queue. */
+export function olderFollowUp(lead: Input, today: string, activity: (string | undefined)[] = []) {
+  if (!lead.followUpDate || !lead.createdAt || lead.callbackCommitment?.status === 'open' ||
+      lead.promises?.some(p => p.status === 'open') || lead.followUpPlan?.reason === 'callback_scheduled' ||
+      lead.partnerHandoff || (lead.moveDate && lead.moveDate >= today)) return false
+  const cutoff = Date.parse(today) - 30 * 86400000
+  return [lead.createdAt, lead.followUpDate, lead.lastInboundAt, lead.lastOutboundAt, lead.lastHumanOutboundAt,
+    lead.lastMissedCallAt, lead.lastVoicemailAt, latestRoute(lead)?.at, ...activity,
+    ...(lead.callLogs || []).map(c => c.date)].every(d => !d || Date.parse(d) < cutoff)
+}

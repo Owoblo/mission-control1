@@ -1,5 +1,6 @@
 'use client'
 
+import { LeadEvidence } from '@/app/components/sales/lead-evidence'
 import Link from 'next/link'
 import { Suspense, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
@@ -10,9 +11,9 @@ import { formatDate, getLeadAssignedRepName, isBookedLikeStage, isClosedLeadStag
 import type { CRMLead, CRMQuote, FollowUpLog } from '@/lib/types'
 import { LostLeadDialog } from '@/app/components/sales/lost-lead-dialog'
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
-import { getSalesWorkQueue, torontoDate, latestRoute, protectedReason, routingLabels, type RouteChoice } from '@/lib/sales-work-queue'
+import { olderFollowUp, getSalesWorkQueue, torontoDate, latestRoute, protectedReason, routingLabels, type RouteChoice } from '@/lib/sales-work-queue'
 
-type LeadViewMode = 'qualify' | 'operations' | 'contractors' | 'partners' | 'focus' | 'lost' | 'nurture' | 'booked' | 'all' | 'realtor' | 'review' | 'deleted'
+type LeadViewMode = 'older' | 'qualify' | 'operations' | 'contractors' | 'partners' | 'focus' | 'lost' | 'nurture' | 'booked' | 'all' | 'realtor' | 'review' | 'deleted'
 type DeletedLeadRow = CRMLead & { _deletedAt?: string }
 type DecoratedLeadRow = {
   lead: CRMLead
@@ -20,6 +21,7 @@ type DecoratedLeadRow = {
   guidance: ReturnType<typeof getLeadGuidance>
   isBooked: boolean
   isClosed: boolean
+  older: boolean
   isActionable: boolean
 }
 
@@ -27,6 +29,7 @@ const LEAD_VIEW_MODES: Array<{ id: LeadViewMode; label: string; description: str
   { id: 'focus', label: 'Needs Follow-Up', description: 'Sales actions due now. Check Needs qualification for new calls.' },
   { id: 'lost', label: 'Lost', description: 'Confirmed losses, kept out of active follow-up.' },
   { id: 'nurture', label: 'Nurture', description: 'Waiting on timing or a reply. Review the history and record the next follow-up.' },
+  { id: 'older', label: 'Older follow-ups', description: 'Over 30 days overdue with no recent activity recorded. Check history before contacting.' },
   { id: 'qualify', label: 'Needs qualification', description: 'Check missed calls and unclear inquiries promptly. Confirm intent before moving them to sales.' },
   { id: 'partners', label: 'Partnerships', description: 'Referrals stay visible in sales until reviewed. Select Partner for relationship-only conversations.' },
   { id: 'operations', label: 'Operations', description: 'Customer service requests for human follow-up.' },
@@ -91,6 +94,7 @@ function SalesLeadsIndexContent() {
 }
 
 function LeadQueues({ sample }: { sample: boolean }) {
+  const [reviewId, setReviewId] = useState('')
   const [available, setAvailable] = useState(false)
   const searchParams = useSearchParams()
   const currentUser = useCurrentUser()
@@ -117,6 +121,7 @@ function LeadQueues({ sample }: { sample: boolean }) {
       const previous = latestRoute(lead)?.choice || 'auto'
       const saved = { ...lead, queueHistory: [...(lead.queueHistory || []), { choice, previous, by: 'Sample', at: new Date().toISOString() }] }
       setLeads(rows => rows.map(row => row.id === lead.id ? saved : row))
+      setReviewId('')
       setUndo(reversing ? null : { lead: saved, previous })
       return
     }
@@ -131,12 +136,16 @@ function LeadQueues({ sample }: { sample: boolean }) {
       if (!response.ok || !result.queueHistory) throw Error(result.error || 'Could not save classification.')
       const saved = { ...lead, queueHistory: result.queueHistory }
       setLeads(rows => rows.map(row => row.id === lead.id ? { ...row, queueHistory: result.queueHistory } : row))
+      setReviewId('')
       setUndo(reversing ? null : { lead: saved, previous: latestRoute(lead)?.choice || 'auto' })
     } catch (err) { setError((err as Error).message) }
     finally { setRowActionId(null) }
   }
 
   function classifier(lead: CRMLead) {
+    return <button type="button" className="rounded-md border bg-white px-3 py-2 text-xs font-semibold text-slate-900" onClick={() => setReviewId(lead.id)}>Review history</button>
+  }
+  function classifyControl(lead: CRMLead) {
     if (lead.leadKind === 'realtor_opportunity' || lead.commercialDisposition === 'not_a_lead' ||
         lead.commercialDisposition === 'support_case') return null
     const last = latestRoute(lead)
@@ -170,10 +179,10 @@ function LeadQueues({ sample }: { sample: boolean }) {
     try {
       if (sample) {
         const now = new Date().toISOString()
-        const choices: RouteChoice[] = ['sales','auto','auto','contractors','pitch','partners','operations','spam','auto']
-        setLeads(['Avery • Moving quote','Missed call','Unknown caller','Moving crew','Marketing offer','Referral partner','Existing customer inquiry','Robocall','Morgan • Booked move'].map((name,i) => ({
+        const choices: RouteChoice[] = ['sales','auto','auto','contractors','pitch','partners','operations','spam','auto','auto']
+        setLeads(['Avery • Moving quote','Missed call','Unknown caller','Moving crew','Marketing offer','Referral partner','Existing customer inquiry','Robocall','Morgan • Booked move','Past inquiry'].map((name,i) => ({
           id: 'example-' + i, name, stage: i === 8 ? 'booked' : 'new', source: 'missed_call',
-          createdAt: now, updatedAt: now, phone: '', email: '', notes: '', inventory: [],
+          createdAt: i === 9 ? '2025-03-01' : now, followUpDate: i === 9 ? '2025-03-10' : undefined, updatedAt: now, phone: '', email: '', notes: '', inventory: [],
           queueHistory: choices[i] === 'auto' ? [] : [{choice: choices[i], previous:'auto', by:'Sample', at:now}]
         } as unknown as CRMLead)))
         setAvailable(true)
@@ -303,6 +312,14 @@ function LeadQueues({ sample }: { sample: boolean }) {
   const today = torontoDate()
 
   const decoratedLeads = useMemo<DecoratedLeadRow[]>(() => {
+    const activity = new Map<string, string[]>()
+    function add(id: string | undefined, ...dates: (string | undefined)[]) {
+      if (!id) return
+      if (!activity.has(id)) activity.set(id, [])
+      for (const date of dates) if (date) activity.get(id)!.push(date)
+    }
+    for (const q of quotes) add(q.leadId, q.createdAt, q.sentAt, q.viewedAt, q.acceptedAt, q.respondedAt)
+    for (const f of followUps) add(f.leadId, f.date, f.createdAt)
     const quoteMap = new Map(quotes.map(item => [item.id, item]))
     const filtered = leads.filter(lead => matchesLeadQuery(lead, query))
     return filtered.map(lead => {
@@ -311,12 +328,17 @@ function LeadQueues({ sample }: { sample: boolean }) {
       const isBooked = isBookedLikeStage(lead.stage)
       const isClosed = isClosedLeadStage(lead.stage)
       const isActionable = getSalesWorkQueue(lead) === 'sales' && !isBooked && !isClosed && lead.stage !== 'nurture' && guidance.action.priority >= 50
-      return { lead, quote, guidance, isBooked, isClosed, isActionable }
+      const older = !isClosed && !isBooked && lead.stage !== 'nurture' && getSalesWorkQueue(lead) === 'sales' &&
+        olderFollowUp(lead, today, activity.get(lead.id))
+      if (older || (guidance.action.category === 'customer_reply' && Date.parse(lead.lastInboundAt || '') < Date.now() - 86400000)) {
+        guidance.action = { ...guidance.action, nextAction: 'Review conversation before following up', reason: older ? 'Older reminder' : 'Earlier customer reply' }
+      }
+      return { lead, quote, guidance, isBooked, isClosed, isActionable, older }
     })
-  }, [followUps, leads, query, quotes])
+  }, [followUps, leads, query, quotes, today])
 
   const focusLeads = useMemo(
-    () => decoratedLeads.filter(item => item.isActionable).sort((left, right) => compareLeadsByGuidance(left, right)),
+    () => decoratedLeads.filter(item => item.isActionable && !item.older).sort((left, right) => compareLeadsByGuidance(left, right)),
     [decoratedLeads]
   )
   const reviewLeads = decoratedLeads.filter(item => getSalesWorkQueue(item.lead) === 'review' && item.lead.commercialDisposition !== 'support_case')
@@ -351,7 +373,7 @@ function LeadQueues({ sample }: { sample: boolean }) {
   )
 
   const todaysCallList = useMemo(
-    () => decoratedLeads.filter(({ lead }) =>
+    () => decoratedLeads.filter(({ lead, older }) => !older &&
       ['sales','qualify','partners'].includes(getSalesWorkQueue(lead)) && !['partners','qualify'].includes(latestRoute(lead)?.choice || '') && lead.followUpDate && lead.followUpDate <= today &&
       lead.stage !== 'nurture' && !isBookedLikeStage(lead.stage) && !isClosedLeadStage(lead.stage)
     ).sort((a, b) => (a.lead.followUpDate || '').localeCompare(b.lead.followUpDate || '')),
@@ -359,6 +381,7 @@ function LeadQueues({ sample }: { sample: boolean }) {
   )
 
   const routed = {
+    older: decoratedLeads.filter(r => r.older),
     qualify: decoratedLeads.filter(r => getSalesWorkQueue(r.lead) === 'qualify'),
     partners: decoratedLeads.filter(({ lead, isClosed, isBooked }) => {
       const queue = getSalesWorkQueue(lead)
@@ -368,7 +391,7 @@ function LeadQueues({ sample }: { sample: boolean }) {
     operations: decoratedLeads.filter(r => getSalesWorkQueue(r.lead) === 'operations' || r.lead.commercialDisposition === 'support_case'),
     contractors: decoratedLeads.filter(r => getSalesWorkQueue(r.lead) === 'contractors'),
   }
-  const primary: LeadViewMode[] = ['focus','qualify','booked','all']
+  const primary: LeadViewMode[] = ['focus','qualify','older','booked','all']
   function countFor(mode: typeof LEAD_VIEW_MODES[number]) {
     if (!available) return "—"
     return routed[mode.id as keyof typeof routed]?.length ?? (
@@ -384,6 +407,9 @@ function LeadQueues({ sample }: { sample: boolean }) {
   }
   const routedRows = viewMode in routed ? routed[viewMode as keyof typeof routed] : undefined
   const visibleLeads = routedRows ?? (viewMode === 'review' ? reviewLeads : viewMode === 'lost' ? lostLeads : viewMode === 'nurture' ? nurtureLeads : viewMode === 'focus' ? focusLeads : viewMode === 'booked' ? bookedLeads : viewMode === 'realtor' ? realtorLeads : activeLeads)
+  const reviewIndex = visibleLeads.findIndex(row => row.lead.id === reviewId)
+  const selected = reviewIndex >= 0 ? visibleLeads[reviewIndex].lead : null
+  const nextRow = visibleLeads[reviewIndex + 1]
   const emptyText = routedRows ? 'No matching records in this queue.' : viewMode === 'review' ? 'No reviewed non-sales or service records match this filter.' : viewMode === 'lost' ? 'No lost leads match this filter.' : viewMode === 'nurture' ? 'No leads in Nurture match this filter.' :
     viewMode === 'focus'
       ? 'No leads currently need live follow-up.'
@@ -397,6 +423,12 @@ function LeadQueues({ sample }: { sample: boolean }) {
 
   return (
     <div className="crm-shell space-y-6">
+      {selected && <LeadEvidence key={selected.id} lead={selected} sample={sample} close={() => setReviewId('')}
+        next={nextRow && !rowActionId ? () => setReviewId(nextRow.lead.id) : undefined}>
+        {classifyControl(selected)}
+        {!sample && <Link href={'/sales/leads/' + encodeURIComponent(selected.id)}>Full lead →</Link>}
+        {error && <p role="alert" className="text-rose-700">{error}</p>}
+      </LeadEvidence>}
       <section className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h1 className="font-display text-[28px] font-semibold tracking-tight text-[var(--app-ink)]">Leads</h1>
@@ -659,7 +691,7 @@ function LeadQueues({ sample }: { sample: boolean }) {
                         <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${stageClasses(lead.stage)}`}>
                           {guidance.stageLabel}
                         </span>
-                        {guidance.action.priority >= 80 && (
+                        {viewMode !== 'older' && guidance.action.priority >= 80 && (
                           <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-700">⚡ Urgent</span>
                         )}
                       </div>

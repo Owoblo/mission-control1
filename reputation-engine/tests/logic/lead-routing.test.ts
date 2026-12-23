@@ -33,3 +33,15 @@ test('quotes, promises, payments and move details protect the record', () => {
     assert.equal(getSalesWorkQueue(lead),'sales')
   }
 })
+
+import { olderFollowUp } from '../../lib/sales-work-queue'
+test('older reminders stay actionable for recent activity and commitments', () => {
+  const old = { createdAt:'2026-08-01', followUpDate:'2026-09-17' }
+  const today = '2026-12-23'
+  assert.equal(olderFollowUp(old,today),true)
+  assert.equal(olderFollowUp(old,today,['2026-12-21']),false)
+  assert.equal(olderFollowUp({...old,lastInboundAt:'2026-12-20'},today),false)
+  assert.equal(olderFollowUp({...old,callbackCommitment:{status:'open'}},today),false)
+  assert.equal(olderFollowUp({...old,moveDate:'2027-01-01'},today),false)
+  assert.equal(olderFollowUp({...old,followUpDate:'invalid'},today),false)
+})
