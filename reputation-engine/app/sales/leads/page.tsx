@@ -85,6 +85,13 @@ function sortBookedLeads(left: DecoratedLeadRow, right: DecoratedLeadRow) {
 }
 
 function SalesLeadsIndexContent() {
+  const sample = useSearchParams().get('sample') === '1' && typeof window !== 'undefined' &&
+    window.location.hostname.startsWith('mission-control1-reputation-engine-') && window.location.hostname.endsWith('.vercel.app')
+  return <LeadQueues key={String(sample)} sample={sample} />
+}
+
+function LeadQueues({ sample }: { sample: boolean }) {
+  const [available, setAvailable] = useState(false)
   const searchParams = useSearchParams()
   const currentUser = useCurrentUser()
   const query = searchParams.get('q')?.trim().toLowerCase() ?? ''
@@ -92,7 +99,7 @@ function SalesLeadsIndexContent() {
   const [quotes, setQuotes] = useState<CRMQuote[]>([])
   const [followUps, setFollowUps] = useState<FollowUpLog[]>([])
   const [deletedLeads, setDeletedLeads] = useState<DeletedLeadRow[]>([])
-  const [viewMode, setViewMode] = useState<LeadViewMode>('focus')
+  const [viewMode, setViewMode] = useState<LeadViewMode>(sample ? 'all' : 'focus')
   const [loading, setLoading] = useState(true)
   const [deletedLoading, setDeletedLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -106,6 +113,13 @@ function SalesLeadsIndexContent() {
   const [undo, setUndo] = useState<{ lead: CRMLead; previous: RouteChoice } | null>(null)
   async function classify(lead: CRMLead, choice: RouteChoice, reversing = false) {
     if (rowActionId) return
+    if (sample) {
+      const previous = latestRoute(lead)?.choice || 'auto'
+      const saved = { ...lead, queueHistory: [...(lead.queueHistory || []), { choice, previous, by: 'Sample', at: new Date().toISOString() }] }
+      setLeads(rows => rows.map(row => row.id === lead.id ? saved : row))
+      setUndo(reversing ? null : { lead: saved, previous })
+      return
+    }
     setRowActionId(lead.id)
     setError(null)
     try {
@@ -154,9 +168,22 @@ function SalesLeadsIndexContent() {
 
   async function refresh(options?: { includeDeleted?: boolean }) {
     try {
+      if (sample) {
+        const now = new Date().toISOString()
+        const choices: RouteChoice[] = ['sales','auto','auto','contractors','pitch','partners','operations','spam','auto']
+        setLeads(['Avery • Moving quote','Missed call','Unknown caller','Moving crew','Marketing offer','Referral partner','Existing customer inquiry','Robocall','Morgan • Booked move'].map((name,i) => ({
+          id: 'example-' + i, name, stage: i === 8 ? 'booked' : 'new', source: 'missed_call',
+          createdAt: now, updatedAt: now, phone: '', email: '', notes: '', inventory: [],
+          queueHistory: choices[i] === 'auto' ? [] : [{choice: choices[i], previous:'auto', by:'Sample', at:now}]
+        } as unknown as CRMLead)))
+        setAvailable(true)
+        return
+      }
       setLoading(true)
+      setAvailable(false)
       const data = await fetchSalesOverview()
       setLeads(data.leads)
+      setAvailable(true)
       setQuotes(data.quotes)
       setFollowUps(data.followUps)
       if (options?.includeDeleted) {
@@ -261,14 +288,14 @@ function SalesLeadsIndexContent() {
   // useEffect only fires once per session — visibilitychange catches the "back" case.
   useEffect(() => {
     function handleVisible() {
-      if (!document.hidden) void refresh()
+      if (!sample && !document.hidden) void refresh()
     }
     document.addEventListener('visibilitychange', handleVisible)
     return () => document.removeEventListener('visibilitychange', handleVisible)
   }, [])
 
   useEffect(() => {
-    if (viewMode === 'deleted' && deletedLeads.length === 0 && !deletedLoading) {
+    if (!sample && viewMode === 'deleted' && deletedLeads.length === 0 && !deletedLoading) {
       void loadDeletedLeads()
     }
   }, [deletedLeads.length, deletedLoading, viewMode])
@@ -343,6 +370,7 @@ function SalesLeadsIndexContent() {
   }
   const primary: LeadViewMode[] = ['focus','qualify','booked','all']
   function countFor(mode: typeof LEAD_VIEW_MODES[number]) {
+    if (!available) return "—"
     return routed[mode.id as keyof typeof routed]?.length ?? (
                 mode.id === 'review' ? reviewLeads.length : mode.id === 'lost' ? lostLeads.length : mode.id === 'nurture' ? nurtureLeads.length : mode.id === 'focus'
                   ? focusLeads.length
@@ -374,14 +402,14 @@ function SalesLeadsIndexContent() {
           <h1 className="font-display text-[28px] font-semibold tracking-tight text-[var(--app-ink)]">Leads</h1>
           <div className="mt-1 text-sm text-[var(--app-muted)]">What needs a response or decision now.</div>
         </div>
-        <details className="relative self-start lg:self-auto">
+        {sample ? <span className="rounded-lg bg-amber-100 p-3 text-sm">Sample leads only. Try changing a category or undoing it. Reload to reset.</span> : <details className="relative self-start lg:self-auto">
           <summary className="crm-button cursor-pointer list-none">Tools</summary>
           <div className="absolute right-0 z-30 mt-2 grid w-52 gap-1 rounded-[10px] border border-[var(--app-line)] bg-white p-2 shadow-lg">
             <button onClick={() => void refresh({ includeDeleted: viewMode === 'deleted' })} className="rounded-[7px] px-3 py-2 text-left text-sm hover:bg-[var(--app-bg)]">Refresh data</button>
             <button onClick={() => void syncCallHistory()} disabled={backfilling} className="rounded-[7px] px-3 py-2 text-left text-sm hover:bg-[var(--app-bg)] disabled:opacity-50">{backfilling ? 'Syncing…' : 'Sync call history'}</button>
             <Link href="/sales/cleanup" className="rounded-[7px] px-3 py-2 text-sm text-[var(--app-muted)] hover:bg-[var(--app-bg)] hover:text-rose-700">Review junk leads</Link>
           </div>
-        </details>
+        </details>}
       </section>
 
       {undo && <div role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-950">
@@ -414,7 +442,7 @@ function SalesLeadsIndexContent() {
               value={primary.includes(viewMode) ? '' : viewMode}
               onChange={e => setViewMode(e.target.value as LeadViewMode)}>
               <option value="" disabled>Other queues</option>
-              {LEAD_VIEW_MODES.filter(mode => !primary.includes(mode.id)).map(mode =>
+              {LEAD_VIEW_MODES.filter(mode => !primary.includes(mode.id) && !(sample && mode.id === 'deleted')).map(mode =>
                 <option value={mode.id} key={mode.id}>{mode.label} · {countFor(mode)}</option>)}
             </select>
           </div>
@@ -425,7 +453,7 @@ function SalesLeadsIndexContent() {
       </section>
 
       {/* Today's Calls / Overdue Follow-ups */}
-      {(viewMode === 'focus' || viewMode === 'all') && todaysCallList.length > 0 && (
+      {available && !sample && (viewMode === 'focus' || viewMode === 'all') && todaysCallList.length > 0 && (
         <section className="overflow-hidden rounded-[10px] border border-[var(--app-line)] bg-white">
           <div className="flex items-center justify-between border-b border-[var(--app-line)] px-5 py-3">
             <span className="text-sm font-semibold text-[var(--app-ink)]">
@@ -471,6 +499,15 @@ function SalesLeadsIndexContent() {
 
       {loading ? (
         <div className="rounded-[8px] border border-[var(--app-line)] bg-[var(--app-panel)] px-5 py-16 text-center text-sm text-[var(--app-muted)]">Loading leads...</div>
+      ) : !available ? (
+        <div role="status" className="rounded-lg border bg-white p-6">Lead counts are unavailable. No queues have been checked.</div>
+      ) : sample ? (
+        <section className="divide-y rounded-lg border bg-white">
+          {!visibleLeads.length && <p className="p-5">{emptyText}</p>}
+          {visibleLeads.map(({lead}) => <div key={lead.id} className="flex flex-wrap items-center justify-between gap-3 p-5">
+            <strong>{lead.name}</strong>{classifier(lead)}
+          </div>)}
+        </section>
       ) : viewMode === 'deleted' ? (
         <div className="rounded-[8px] border border-[var(--app-line)] bg-[var(--app-panel)]">
           <div className="border-b border-[var(--app-line)] px-5 py-3 text-sm text-[var(--app-muted)]">
