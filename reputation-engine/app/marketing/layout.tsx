@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 
 const MARKET_NAV = [
+  { href: '/marketing/sms-permissions', label: 'SMS permissions', match: (p: string) => p.startsWith('/marketing/sms-permissions') },
   { href: '/marketing/listing-activity', label: 'Event Desk', match: (p: string) => p.startsWith('/marketing/listing-activity') },
   { href: '/marketing/market-coverage', label: 'Market coverage', match: (p: string) => p.startsWith('/marketing/market-coverage') },
   { href: '/marketing/fulfilment', label: 'Fulfil promises', match: (p: string) => p.startsWith('/marketing/fulfilment') },
